@@ -1,3 +1,9 @@
+2026-11-30 Release MrBig-1.0.0-rc1
+    First release candidate for MrBig 1.0.0.
+    Compared to MrBig-0.26.8, this release candidate has the following changes:
+    - Added support for multi-threaded processes in the clientlog processes section.
+    - Add missing new line after reboot when no reboots have been detected.
+
 2026-11-24 clientlog processes % past 100
     the processes secttion can now show the usage % above 100% for
     multi-threaded processes.
