@@ -27,8 +27,10 @@ void clog_looptime_record(const char *name, DWORD ms) {
 
 #define LOOPTIME_UNSET ((DWORD)-1)
 
-/* Status tests run after clientlog, so show a placeholder until first measured. */
-static const char *pending[] = {"cpu", "disk", "memory", "msgs", "ntp_skew",
+/* These run after looptimes (or after clientlog), so show a placeholder until
+   first measured. */
+static const char *pending[] = {"clog_looptimes", "clog_clientversion", "clog_clock",
+                                "cpu", "disk", "memory", "msgs", "ntp_skew",
                                 "procs", "svcs", "wmi", "ext_tests"};
 
 static int has_entry(const char *name) {
