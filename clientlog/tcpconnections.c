@@ -28,7 +28,13 @@ typedef struct {
     DWORD Pid;
     CHAR ProcessName[260];
     tcpconnections_Direction Direction;
+    DWORD Count;
 } tcpconnections_Established;
+
+typedef struct {
+    DWORD Pid;
+    CHAR Name[64];
+} tcpconnections_ProcessName;
 
 typedef struct {
     DWORD Port;
@@ -88,39 +94,76 @@ static void tcpconnections_AddUniqueDword(DWORD *arr, DWORD *len, DWORD maxLen, 
     }
 }
 
-static BOOL tcpconnections_GetProcessName(DWORD pid, CHAR *out, size_t outSize) {
-    if (outSize == 0)
-        return FALSE;
-
-    snprintf(out, outSize, "Unknown");
-
-    if (pid == 0) {
-        snprintf(out, outSize, "System");
-        return TRUE;
-    }
+// Take a single process snapshot up front; looking one up per connection is
+// far too slow on hosts with many connections.
+static tcpconnections_ProcessName *tcpconnections_LoadProcessNames(DWORD *count) {
+    DWORD cap = 256;
+    *count = 0;
 
     HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (hSnapshot == INVALID_HANDLE_VALUE) {
-        return FALSE;
-    }
+    if (hSnapshot == INVALID_HANDLE_VALUE)
+        return NULL;
 
+    tcpconnections_ProcessName *names = malloc(sizeof(*names) * cap);
     PROCESSENTRY32 pe32;
     ZeroMemory(&pe32, sizeof(pe32));
     pe32.dwSize = sizeof(pe32);
 
-    BOOL success = FALSE;
-    if (Process32First(hSnapshot, &pe32)) {
+    if (names != NULL && Process32First(hSnapshot, &pe32)) {
         do {
-            if (pe32.th32ProcessID == pid) {
-                snprintf(out, outSize, "%s", pe32.szExeFile);
-                success = TRUE;
-                break;
+            if (*count == cap) {
+                tcpconnections_ProcessName *next = realloc(names, sizeof(*names) * cap * 2);
+                if (next == NULL)
+                    break;
+                names = next;
+                cap *= 2;
             }
-        } while (Process32Next(hSnapshot, &pe32) && !success);
+            names[*count].Pid = pe32.th32ProcessID;
+            snprintf(names[*count].Name, sizeof(names[*count].Name), "%s", pe32.szExeFile);
+            (*count)++;
+        } while (Process32Next(hSnapshot, &pe32));
     }
 
     CloseHandle(hSnapshot);
-    return success;
+    return names;
+}
+
+static void tcpconnections_GetProcessName(const tcpconnections_ProcessName *names, DWORD count,
+                                          DWORD pid, CHAR *out, size_t outSize) {
+    if (outSize == 0)
+        return;
+
+    if (pid == 0) {
+        snprintf(out, outSize, "System");
+        return;
+    }
+    for (DWORD i = 0; i < count; i++) {
+        if (names[i].Pid == pid) {
+            snprintf(out, outSize, "%s", names[i].Name);
+            return;
+        }
+    }
+    snprintf(out, outSize, "Unknown");
+}
+
+// Order so that connections which collapse into one row are adjacent.
+static int tcpconnections_CompareGroup(const void *a, const void *b) {
+    const tcpconnections_Established *x = a, *y = b;
+    int c;
+
+    if (x->Direction != y->Direction)
+        return x->Direction < y->Direction ? -1 : 1;
+    if (x->Pid != y->Pid)
+        return x->Pid < y->Pid ? -1 : 1;
+    if ((c = strcmp(x->LocalAddress, y->LocalAddress)) != 0)
+        return c;
+    if (x->LocalPort != y->LocalPort)
+        return x->LocalPort < y->LocalPort ? -1 : 1;
+    if ((c = strcmp(x->RemoteAddress, y->RemoteAddress)) != 0)
+        return c;
+    if (x->RemotePort != y->RemotePort)
+        return x->RemotePort < y->RemotePort ? -1 : 1;
+    return 0;
 }
 
 static DWORD tcpconnections_GetLocalIPv4List(CHAR ips[][16], DWORD maxIps) {
@@ -478,9 +521,8 @@ void clog_tcp_connections(clog_Arena scratch) {
         return;
     }
 
-    // Small cache to avoid repeated reverse DNS lookups for the same remote IP.
-    tcpconnections_RemoteHostCache remoteHostCache[512] = {0};
-    DWORD remoteHostCacheCount = 0;
+    DWORD procNameCount = 0;
+    tcpconnections_ProcessName *procNames = tcpconnections_LoadProcessNames(&procNameCount);
 
     for (DWORD i = 0; i < tcp4->dwNumEntries; i++) {
         MIB_TCPROW_OWNER_PID *r = &tcp4->table[i];
@@ -527,7 +569,9 @@ void clog_tcp_connections(clog_Arena scratch) {
         e.LocalPort = ntohs((u_short)r->dwLocalPort);
         e.RemotePort = ntohs((u_short)r->dwRemotePort);
         e.Pid = r->dwOwningPid;
-        tcpconnections_GetProcessName(r->dwOwningPid, e.ProcessName, sizeof(e.ProcessName));
+        tcpconnections_GetProcessName(procNames, procNameCount, r->dwOwningPid, e.ProcessName,
+                                      sizeof(e.ProcessName));
+        e.Count = 1;
 
         if (tcpconnections_ContainsDword(listeningPorts, listeningPortCount, e.LocalPort)) {
             e.Direction = tcpconnections_DirectionIncoming;
@@ -536,26 +580,6 @@ void clog_tcp_connections(clog_Arena scratch) {
             e.Direction = tcpconnections_DirectionOutgoing;
         } else {
             e.Direction = tcpconnections_DirectionUnknown;
-        }
-
-        BOOL cacheHit = FALSE;
-        for (DWORD j = 0; j < remoteHostCacheCount; j++) {
-            if (strcmp(remoteHostCache[j].Ip, e.RemoteAddress) == 0) {
-                snprintf(e.RemoteFqdn, sizeof(e.RemoteFqdn), "%s", remoteHostCache[j].Fqdn);
-                cacheHit = TRUE;
-                break;
-            }
-        }
-        if (!cacheHit) {
-            tcpconnections_ResolveRemoteHostFqdn(e.RemoteAddress, e.RemoteFqdn,
-                                                 sizeof(e.RemoteFqdn));
-            if (remoteHostCacheCount < lengthof(remoteHostCache)) {
-                snprintf(remoteHostCache[remoteHostCacheCount].Ip,
-                         sizeof(remoteHostCache[remoteHostCacheCount].Ip), "%s", e.RemoteAddress);
-                snprintf(remoteHostCache[remoteHostCacheCount].Fqdn,
-                         sizeof(remoteHostCache[remoteHostCacheCount].Fqdn), "%s", e.RemoteFqdn);
-                remoteHostCacheCount++;
-            }
         }
 
         established[estabCount++] = e;
@@ -620,6 +644,60 @@ void clog_tcp_connections(clog_Arena scratch) {
     }
 
     qsort(portSummary, portSummaryCount, sizeof(portSummary[0]), tcpconnections_ComparePortSummary);
+
+    // Collapse connections into one row per process and service endpoint. For
+    // incoming connections the (many) clients are folded together; for the rest,
+    // the ephemeral local port is dropped so repeated connections to one target merge.
+    for (DWORD i = 0; i < estabCount; i++) {
+        tcpconnections_Established *e = &established[i];
+        if (e->Direction == tcpconnections_DirectionIncoming) {
+            snprintf(e->RemoteAddress, sizeof(e->RemoteAddress), "*");
+            e->RemotePort = 0;
+        } else if (e->LocalPort >= ephemeralStart && e->LocalPort <= ephemeralEnd) {
+            e->LocalPort = 0;
+        }
+    }
+    qsort(established, estabCount, sizeof(established[0]), tcpconnections_CompareGroup);
+    DWORD groupCount = 0;
+    for (DWORD i = 0; i < estabCount; i++) {
+        if (groupCount > 0 &&
+            tcpconnections_CompareGroup(&established[groupCount - 1], &established[i]) == 0) {
+            established[groupCount - 1].Count++;
+        } else {
+            established[groupCount++] = established[i];
+        }
+    }
+
+    // Reverse DNS is only done once per distinct remote IP, after collapsing.
+    tcpconnections_RemoteHostCache remoteHostCache[512] = {0};
+    DWORD remoteHostCacheCount = 0;
+    for (DWORD i = 0; i < groupCount; i++) {
+        tcpconnections_Established *e = &established[i];
+        if (strcmp(e->RemoteAddress, "*") == 0) {
+            snprintf(e->RemoteFqdn, sizeof(e->RemoteFqdn), "*");
+            continue;
+        }
+
+        BOOL cacheHit = FALSE;
+        for (DWORD j = 0; j < remoteHostCacheCount; j++) {
+            if (strcmp(remoteHostCache[j].Ip, e->RemoteAddress) == 0) {
+                snprintf(e->RemoteFqdn, sizeof(e->RemoteFqdn), "%s", remoteHostCache[j].Fqdn);
+                cacheHit = TRUE;
+                break;
+            }
+        }
+        if (!cacheHit) {
+            tcpconnections_ResolveRemoteHostFqdn(e->RemoteAddress, e->RemoteFqdn,
+                                                 sizeof(e->RemoteFqdn));
+            if (remoteHostCacheCount < lengthof(remoteHostCache)) {
+                snprintf(remoteHostCache[remoteHostCacheCount].Ip,
+                         sizeof(remoteHostCache[remoteHostCacheCount].Ip), "%s", e->RemoteAddress);
+                snprintf(remoteHostCache[remoteHostCacheCount].Fqdn,
+                         sizeof(remoteHostCache[remoteHostCacheCount].Fqdn), "%s", e->RemoteFqdn);
+                remoteHostCacheCount++;
+            }
+        }
+    }
     CHAR hostName[MAX_COMPUTERNAME_LENGTH + 1] = {0};
     DWORD hostNameLen = lengthof(hostName);
     if (!GetComputerName(hostName, &hostNameLen)) {
@@ -651,38 +729,42 @@ void clog_tcp_connections(clog_Arena scratch) {
 
     clog_ArenaAppend(&scratch, "\n\n[tcp_connections]");
     clog_ArenaAppend(&scratch,
-                     "\n%-15s  %-10s  %-8s  %-31s  %-40s  %-17s  %-12s  %-40s  %-17s  %-16s",
+                     "\n%-15s  %-10s  %-8s  %-31s  %-40s  %-17s  %-12s  %-40s  %-17s  %-16s  %s",
                      "host_name", "direction", "pid", "process_name", "source_fqdn", "source_ip",
-                     "source_port", "target_fqdn", "target_ip", "target_port");
-    for (DWORD i = 0; i < estabCount; i++) {
+                     "source_port", "target_fqdn", "target_ip", "target_port", "connections");
+    for (DWORD i = 0; i < groupCount; i++) {
         const tcpconnections_Established *e = &established[i];
         const CHAR *sourceFqdn = fqdn;
         const CHAR *sourceIp = e->LocalAddress;
-        DWORD sourcePort = e->LocalPort;
+        CHAR sourcePort[16], targetPort[16];
         const CHAR *targetFqdn = e->RemoteFqdn;
         const CHAR *targetIp = e->RemoteAddress;
-        DWORD targetPort = e->RemotePort;
 
         if (e->Direction == tcpconnections_DirectionIncoming) {
             sourceFqdn = e->RemoteFqdn;
             sourceIp = e->RemoteAddress;
-            sourcePort = e->RemotePort;
             targetFqdn = fqdn;
             targetIp = e->LocalAddress;
-            targetPort = e->LocalPort;
         }
+
+        // Port 0 marks a collapsed field (ephemeral or many clients).
+        DWORD srcPortNum = e->Direction == tcpconnections_DirectionIncoming ? e->RemotePort : e->LocalPort;
+        DWORD tgtPortNum = e->Direction == tcpconnections_DirectionIncoming ? e->LocalPort : e->RemotePort;
+        snprintf(sourcePort, sizeof(sourcePort), srcPortNum ? "%lu" : "*", srcPortNum);
+        snprintf(targetPort, sizeof(targetPort), tgtPortNum ? "%lu" : "*", tgtPortNum);
 
         clog_ArenaAppend(&scratch,
                          "\n%-15.15s  %-10.10s  %-8lu  %-31.31s  %-40.120s  "
-                         "%-17.17s  %-12lu  %-40.120s  %-17.17s  %-16lu",
+                         "%-17.17s  %-12s  %-40.120s  %-17.17s  %-16s  %lu",
                          hostName, tcpconnections_DirectionLabel(e->Direction), e->Pid,
                          e->ProcessName, sourceFqdn, sourceIp, sourcePort, targetFqdn, targetIp,
-                         targetPort);
+                         targetPort, e->Count);
     }
 
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 
+    free(procNames);
     free(established);
     free(tcp4);
 }

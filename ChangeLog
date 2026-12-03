@@ -1,3 +1,20 @@
+2026-12-02 clientlog tcp_connections collapse and faster lookups
+    The tcp_connections section now takes one process snapshot per run instead
+    of one per connection, and collapses connections into one row per process
+    and service endpoint with a new "connections" column. Incoming clients and
+    ephemeral ports are shown as "*", and reverse DNS only runs once per
+    distinct remote IP of the collapsed rows. The statistics section still
+    counts every connection.
+
+2026-12-02 clientlog per-section disable
+    Disable individual clientlog sections with a disable directive under
+    [clientlog:<section>], e.g. "[clientlog:kbs]" followed by "disable". Settings are read from both the
+    remote cfg.cache and local mrbig.cfg. Section names: date, startargs,
+    osversion, winuptime, bios, domain, who, cpuinfo, diskinfo, winmemory,
+    ipconfig, winroute, winports, tcp_connections, processes, runningservices,
+    eventlog, applications, kbs, certificates, registry, reboots,
+    clientversion, clock.
+
 2026-11-30 Release MrBig-1.0.0-rc1
     First release candidate for MrBig 1.0.0.
     Compared to MrBig-0.26.8, this release candidate has the following changes:

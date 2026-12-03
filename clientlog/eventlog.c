@@ -62,36 +62,6 @@ static BOOL eventlog_BuildCfgCachePath(const CHAR *systemRoot,
     return ret >= 0 && (size_t)ret < pathSize;
 }
 
-static BOOL eventlog_BuildLocalConfigPath(CHAR *path, size_t pathSize) {
-    DWORD pathLen;
-    CHAR *separator;
-    CHAR *forwardSeparator;
-    size_t directoryLen;
-
-    if (path == NULL || pathSize == 0 || pathSize > MAXDWORD)
-        return FALSE;
-
-    pathLen = GetModuleFileNameA(NULL, path, (DWORD)pathSize);
-    if (pathLen == 0 || pathLen >= pathSize)
-        return FALSE;
-
-    separator = strrchr(path, '\\');
-    forwardSeparator = strrchr(path, '/');
-    if (forwardSeparator != NULL &&
-        (separator == NULL || forwardSeparator > separator)) {
-        separator = forwardSeparator;
-    }
-    if (separator == NULL)
-        return FALSE;
-
-    directoryLen = (size_t)(separator - path) + 1;
-    if (directoryLen + sizeof("mrbig.cfg") > pathSize)
-        return FALSE;
-
-    strcpy(path + directoryLen, "mrbig.cfg");
-    return TRUE;
-}
-
 static BOOL eventlog_DisableChannel(LPCSTR channelName,
                                     BOOL *channelEnabled) {
     if (channelName == NULL || channelEnabled == NULL)
@@ -156,7 +126,7 @@ static VOID eventlog_LoadConfig(BOOL *channelEnabled) {
                                      eventlog_LoadConfigLine, &config);
     }
 
-    if (eventlog_BuildLocalConfigPath(localConfigPath,
+    if (clog_utils_BuildLocalConfigPath(localConfigPath,
                                       sizeof(localConfigPath))) {
         clog_utils_ReadConfigSection(localConfigPath, "eventlog",
                                      eventlog_LoadConfigLine, &config);
