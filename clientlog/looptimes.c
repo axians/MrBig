@@ -48,6 +48,9 @@ void clog_looptimes(clog_Arena scratch) {
         if (!has_entry(pending[i])) clog_looptime_record(pending[i], LOOPTIME_UNSET);
     }
     clog_ArenaAppend(&scratch, "[looptimes]\n");
+    clog_ArenaAppend(&scratch,
+                     "Note: items that run after this section show the time from the previous "
+                     "loop, or - on the first run\n");
     for (i = 0; i < nentries; i++) {
         if (entries[i].ms == LOOPTIME_UNSET) {
             clog_ArenaAppend(&scratch, "%s -\n", entries[i].name);
