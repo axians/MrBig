@@ -128,11 +128,10 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     RUN(clog_reboots, 5, arena);
     clog_ArenaAppend(&arena, "\n");
 
-    RUN(clog_clientversion, arena);
+    RUN(clog_looptimes, arena);
     clog_ArenaAppend(&arena, "\n");
 
-
-    RUN(clog_looptimes, arena);
+    RUN(clog_clientversion, arena);
     clog_ArenaAppend(&arena, "\n");
 
     RUN(clog_clock, arena);
