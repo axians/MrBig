@@ -11,7 +11,7 @@
     remote cfg.cache and local mrbig.cfg. Section names: date, startargs,
     osversion, winuptime, bios, domain, who, cpuinfo, diskinfo, winmemory,
     ipconfig, winroute, winports, tcp_connections, processes, runningservices,
-    eventlog, applications, kbs, certificates, registry, reboots,
+    eventlog, applications, kbs, certificates, registry, reboots, looptimes,
     clientversion, clock.
 
 2026-11-30 Release MrBig-1.0.0-rc1

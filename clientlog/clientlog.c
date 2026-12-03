@@ -6,7 +6,9 @@ static char **clog_start_argv = NULL;
 #define RUN(f, args...)                                            \
     do {                                                           \
         if (clog_mrlog) clog_mrlog("\nClientlog running " #f "(" #args ")"); \
+        DWORD clog_t0_ = GetTickCount();                           \
         f(args);                                                   \
+        clog_looptime_record(#f, GetTickCount() - clog_t0_);       \
     } while (0)
 
 void (*clog_mrlog)(char *fmt, ...) = NULL;
@@ -131,6 +133,7 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     SECTION("certificates", clog_certificates, arena);
     SECTION("registry", clog_registry, cfgCachePath, arena);
     SECTION("reboots", clog_reboots, 5, arena);
+    SECTION("looptimes", clog_looptimes, arena);
     SECTION("clientversion", clog_clientversion, arena);
     SECTION("clock", clog_clock, arena);
 #undef SECTION
