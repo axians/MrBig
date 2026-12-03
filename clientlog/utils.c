@@ -107,6 +107,36 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
 
 
 
+BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize) {
+    DWORD pathLen;
+    CHAR *separator;
+    CHAR *forwardSeparator;
+    size_t directoryLen;
+
+    if (path == NULL || pathSize == 0 || pathSize > MAXDWORD)
+        return FALSE;
+
+    pathLen = GetModuleFileNameA(NULL, path, (DWORD)pathSize);
+    if (pathLen == 0 || pathLen >= pathSize)
+        return FALSE;
+
+    separator = strrchr(path, '\\');
+    forwardSeparator = strrchr(path, '/');
+    if (forwardSeparator != NULL &&
+        (separator == NULL || forwardSeparator > separator)) {
+        separator = forwardSeparator;
+    }
+    if (separator == NULL)
+        return FALSE;
+
+    directoryLen = (size_t)(separator - path) + 1;
+    if (directoryLen + sizeof("mrbig.cfg") > pathSize)
+        return FALSE;
+
+    strcpy(path + directoryLen, "mrbig.cfg");
+    return TRUE;
+}
+
 /** Ensures that a string at most 'outSize' bytes worth of characters. Characters above
  * the limit (and 3 character before) are replaced with two period characters, i.e. "..".
  * If the input 'str' is an empty string, output buffer will contain a single dash, i.e. "-".

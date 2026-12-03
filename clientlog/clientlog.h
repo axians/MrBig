@@ -38,6 +38,8 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
                                   clog_utils_ConfigSectionLineFn onLine,
                                   void *ctx);
 
+BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize);
+
 /* applications */
 void clog_applications(clog_Arena scratch);
 
