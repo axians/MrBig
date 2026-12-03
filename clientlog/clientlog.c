@@ -6,7 +6,9 @@ static char **clog_start_argv = NULL;
 #define RUN(f, args...)                                            \
     do {                                                           \
         if (clog_mrlog) clog_mrlog("\nClientlog running " #f "(" #args ")"); \
+        DWORD clog_t0_ = GetTickCount();                           \
         f(args);                                                   \
+        clog_looptime_record(#f, GetTickCount() - clog_t0_);       \
     } while (0)
 
 void (*clog_mrlog)(char *fmt, ...) = NULL;
@@ -129,6 +131,9 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     RUN(clog_clientversion, arena);
     clog_ArenaAppend(&arena, "\n");
 
+
+    RUN(clog_looptimes, arena);
+    clog_ArenaAppend(&arena, "\n");
 
     RUN(clog_clock, arena);
     // No newline
