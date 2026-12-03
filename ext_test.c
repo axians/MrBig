@@ -156,16 +156,54 @@ const char* get_basepath(const char *path, char *out, size_t outlen) {
     return out;
 }
 
+/* Copy the program path out of a command line into out. Handles a quoted path
+   ("C:\My Tests\a.bat" arg), and an unquoted path with spaces, which ends at the
+   first .bat/.cmd that is followed by whitespace or the end of the line. */
+static int extract_program_path(const char *cmd, char *out, size_t outlen)
+{
+	const char *start = cmd, *end = NULL;
+
+	while (*start == ' ' || *start == '\t') start++;
+
+	if (*start == '"') {
+		start++;
+		end = strchr(start, '"');
+		if (end == NULL) return 0;
+	} else {
+		const char *p;
+		for (p = start; *p; p++) {
+			if (*p != '.') continue;
+			if ((_strnicmp(p, ".bat", 4) == 0 || _strnicmp(p, ".cmd", 4) == 0) &&
+			    (p[4] == '\0' || p[4] == ' ' || p[4] == '\t')) {
+				end = p + 4;
+				break;
+			}
+		}
+		if (end == NULL) {
+			end = start + strcspn(start, " \t");
+		}
+	}
+
+	size_t len = (size_t)(end - start);
+	if (len == 0 || len >= outlen) return 0;
+	memcpy(out, start, len);
+	out[len] = '\0';
+	return 1;
+}
+
 int is_allowed_ext(const char *cmd)
 {
-	const char* ext = strrchr(cmd, '.');
+	char program[1024];
+	if (!extract_program_path(cmd, program, sizeof(program))) return 0;
+
+	const char* ext = strrchr(program, '.');
 	if (ext == NULL) return 0;
 
 	if (strlen(cmd) > 128) return 0;
 
 	/* Extract basepath into a buffer (no filename). */
 	char basepath[1024];
-	if (get_basepath(cmd, basepath, sizeof(basepath)) == NULL) return 0;
+	if (get_basepath(program, basepath, sizeof(basepath)) == NULL) return 0;
 
 	if (debug) mrlog("is_allowed_ext: ext='%s', basepath='%s'\n", ext, basepath);
 	// list of strings with allowed extensions

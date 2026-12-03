@@ -1,3 +1,8 @@
+2026-12-03 ext tests with spaces in path
+    The ext test filter now handles absolute paths with spaces, quoted or
+    not, and arguments containing dots or slashes. Previously such tests
+    were skipped as disallowed.
+
 2026-12-02 clientlog tcp_connections collapse and faster lookups
     The tcp_connections section now takes one process snapshot per run instead
     of one per connection, and collapses connections into one row per process
