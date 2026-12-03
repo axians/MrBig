@@ -720,6 +720,8 @@ void clog_tcp_connections(clog_Arena scratch) {
     clog_ArenaAppend(&scratch, "\nOutgoing Connections: %lu", outgoingCount);
     clog_ArenaAppend(&scratch, "\nUnknown Direction: %lu", unknownCount);
     clog_ArenaAppend(&scratch, "\nFqdn: %s", fqdn);
+    clog_ArenaAppend(&scratch, "\nNote: connection listings are deduplicated (showing %lu of %lu)",
+                     groupCount, estabCount);
     clog_ArenaAppend(&scratch, "\n%-10s\t%-8s\t%-18s", "Port", "Count", "Service");
     DWORD topPorts = min(portSummaryCount, 10u);
     for (DWORD i = 0; i < topPorts; i++) {
