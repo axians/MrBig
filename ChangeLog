@@ -1,9 +1,9 @@
 2026-12-02 clientlog tcp_connections collapse and faster lookups
     The tcp_connections section now takes one process snapshot per run instead
     of one per connection, and collapses connections into one row per process
-    and service endpoint with a new "connections" column. Incoming clients and
-    ephemeral ports are shown as "*", and reverse DNS only runs once per
-    distinct remote IP of the collapsed rows. The statistics section still
+    and service endpoint. The IP, FQDN and
+    ephemeral port of the last connection in each collapsed row are shown, and
+    reverse DNS only runs once per distinct shown IP. The statistics section still
     counts every connection.
 
 2026-12-02 clientlog per-section disable

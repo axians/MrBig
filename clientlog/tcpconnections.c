@@ -29,6 +29,10 @@ typedef struct {
     CHAR ProcessName[260];
     tcpconnections_Direction Direction;
     DWORD Count;
+    // Most recent values seen in a collapsed group; the key fields above are masked.
+    CHAR LastRemoteAddress[64];
+    DWORD LastRemotePort;
+    DWORD LastLocalPort;
 } tcpconnections_Established;
 
 typedef struct {
@@ -647,9 +651,13 @@ void clog_tcp_connections(clog_Arena scratch) {
 
     // Collapse connections into one row per process and service endpoint. For
     // incoming connections the (many) clients are folded together; for the rest,
-    // the ephemeral local port is dropped so repeated connections to one target merge.
+    // the ephemeral local port is ignored so repeated connections to one target merge.
+    // The last remote IP and ports seen are kept for display.
     for (DWORD i = 0; i < estabCount; i++) {
         tcpconnections_Established *e = &established[i];
+        snprintf(e->LastRemoteAddress, sizeof(e->LastRemoteAddress), "%s", e->RemoteAddress);
+        e->LastRemotePort = e->RemotePort;
+        e->LastLocalPort = e->LocalPort;
         if (e->Direction == tcpconnections_DirectionIncoming) {
             snprintf(e->RemoteAddress, sizeof(e->RemoteAddress), "*");
             e->RemotePort = 0;
@@ -662,7 +670,9 @@ void clog_tcp_connections(clog_Arena scratch) {
     for (DWORD i = 0; i < estabCount; i++) {
         if (groupCount > 0 &&
             tcpconnections_CompareGroup(&established[groupCount - 1], &established[i]) == 0) {
-            established[groupCount - 1].Count++;
+            DWORD count = established[groupCount - 1].Count + 1;
+            established[groupCount - 1] = established[i];
+            established[groupCount - 1].Count = count;
         } else {
             established[groupCount++] = established[i];
         }
@@ -673,25 +683,21 @@ void clog_tcp_connections(clog_Arena scratch) {
     DWORD remoteHostCacheCount = 0;
     for (DWORD i = 0; i < groupCount; i++) {
         tcpconnections_Established *e = &established[i];
-        if (strcmp(e->RemoteAddress, "*") == 0) {
-            snprintf(e->RemoteFqdn, sizeof(e->RemoteFqdn), "*");
-            continue;
-        }
 
         BOOL cacheHit = FALSE;
         for (DWORD j = 0; j < remoteHostCacheCount; j++) {
-            if (strcmp(remoteHostCache[j].Ip, e->RemoteAddress) == 0) {
+            if (strcmp(remoteHostCache[j].Ip, e->LastRemoteAddress) == 0) {
                 snprintf(e->RemoteFqdn, sizeof(e->RemoteFqdn), "%s", remoteHostCache[j].Fqdn);
                 cacheHit = TRUE;
                 break;
             }
         }
         if (!cacheHit) {
-            tcpconnections_ResolveRemoteHostFqdn(e->RemoteAddress, e->RemoteFqdn,
+            tcpconnections_ResolveRemoteHostFqdn(e->LastRemoteAddress, e->RemoteFqdn,
                                                  sizeof(e->RemoteFqdn));
             if (remoteHostCacheCount < lengthof(remoteHostCache)) {
                 snprintf(remoteHostCache[remoteHostCacheCount].Ip,
-                         sizeof(remoteHostCache[remoteHostCacheCount].Ip), "%s", e->RemoteAddress);
+                         sizeof(remoteHostCache[remoteHostCacheCount].Ip), "%s", e->LastRemoteAddress);
                 snprintf(remoteHostCache[remoteHostCacheCount].Fqdn,
                          sizeof(remoteHostCache[remoteHostCacheCount].Fqdn), "%s", e->RemoteFqdn);
                 remoteHostCacheCount++;
@@ -729,36 +735,35 @@ void clog_tcp_connections(clog_Arena scratch) {
 
     clog_ArenaAppend(&scratch, "\n\n[tcp_connections]");
     clog_ArenaAppend(&scratch,
-                     "\n%-15s  %-10s  %-8s  %-31s  %-40s  %-17s  %-12s  %-40s  %-17s  %-16s  %s",
+                     "\n%-15s  %-10s  %-8s  %-31s  %-40s  %-17s  %-12s  %-40s  %-17s  %s",
                      "host_name", "direction", "pid", "process_name", "source_fqdn", "source_ip",
-                     "source_port", "target_fqdn", "target_ip", "target_port", "connections");
+                     "source_port", "target_fqdn", "target_ip", "target_port");
     for (DWORD i = 0; i < groupCount; i++) {
         const tcpconnections_Established *e = &established[i];
         const CHAR *sourceFqdn = fqdn;
         const CHAR *sourceIp = e->LocalAddress;
         CHAR sourcePort[16], targetPort[16];
         const CHAR *targetFqdn = e->RemoteFqdn;
-        const CHAR *targetIp = e->RemoteAddress;
+        const CHAR *targetIp = e->LastRemoteAddress;
 
         if (e->Direction == tcpconnections_DirectionIncoming) {
             sourceFqdn = e->RemoteFqdn;
-            sourceIp = e->RemoteAddress;
+            sourceIp = e->LastRemoteAddress;
             targetFqdn = fqdn;
             targetIp = e->LocalAddress;
         }
 
-        // Port 0 marks a collapsed field (ephemeral or many clients).
-        DWORD srcPortNum = e->Direction == tcpconnections_DirectionIncoming ? e->RemotePort : e->LocalPort;
-        DWORD tgtPortNum = e->Direction == tcpconnections_DirectionIncoming ? e->LocalPort : e->RemotePort;
-        snprintf(sourcePort, sizeof(sourcePort), srcPortNum ? "%lu" : "*", srcPortNum);
-        snprintf(targetPort, sizeof(targetPort), tgtPortNum ? "%lu" : "*", tgtPortNum);
+        DWORD srcPortNum = e->Direction == tcpconnections_DirectionIncoming ? e->LastRemotePort : e->LastLocalPort;
+        DWORD tgtPortNum = e->Direction == tcpconnections_DirectionIncoming ? e->LocalPort : e->LastRemotePort;
+        snprintf(sourcePort, sizeof(sourcePort), "%lu", srcPortNum);
+        snprintf(targetPort, sizeof(targetPort), "%lu", tgtPortNum);
 
         clog_ArenaAppend(&scratch,
                          "\n%-15.15s  %-10.10s  %-8lu  %-31.31s  %-40.120s  "
-                         "%-17.17s  %-12s  %-40.120s  %-17.17s  %-16s  %lu",
+                         "%-17.17s  %-12s  %-40.120s  %-17.17s  %s",
                          hostName, tcpconnections_DirectionLabel(e->Direction), e->Pid,
                          e->ProcessName, sourceFqdn, sourceIp, sourcePort, targetFqdn, targetIp,
-                         targetPort, e->Count);
+                         targetPort);
     }
 
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
