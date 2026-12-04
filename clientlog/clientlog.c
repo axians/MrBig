@@ -6,10 +6,42 @@ static char **clog_start_argv = NULL;
 #define RUN(f, args...)                                            \
     do {                                                           \
         if (clog_mrlog) clog_mrlog("\nClientlog running " #f "(" #args ")"); \
+        DWORD clog_t0_ = GetTickCount();                           \
         f(args);                                                   \
+        clog_looptime_record(#f, GetTickCount() - clog_t0_);       \
     } while (0)
 
 void (*clog_mrlog)(char *fmt, ...) = NULL;
+
+static const char *clog_cfgCachePath = NULL;
+
+// A bare "disable" line under [clientlog:<section>] (or [<section>]) turns the section off.
+static BOOL clog_DisableLine(const CHAR *path, DWORD lineNo, const CHAR *line,
+                             void *ctx) {
+    CHAR command[16], extra[2];
+
+    if (sscanf(line, "%15s %1s", command, extra) == 1 &&
+        _stricmp(command, "disable") == 0) {
+        LOG_DEBUG("\tclientlog.c: Section disabled by %s:%lu.", path, lineNo);
+        *(BOOL *)ctx = TRUE;
+    }
+    return TRUE;
+}
+
+static int clog_section_enabled(const char *name) {
+    CHAR localPath[MAX_PATH];
+    BOOL disabled = FALSE;
+
+    if (clog_cfgCachePath)
+        clog_utils_ReadConfigSection(clog_cfgCachePath, name, clog_DisableLine,
+                                     &disabled);
+    if (clog_utils_BuildLocalConfigPath(localPath, sizeof(localPath)))
+        clog_utils_ReadConfigSection(localPath, name, clog_DisableLine,
+                                     &disabled);
+    if (disabled)
+        LOG_DEBUG("Clientlog section %s disabled", name);
+    return !disabled;
+}
 
 void clog_set_start_args(int argc, char **argv) {
     clog_start_argc = argc;
@@ -56,82 +88,55 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     // to ensure that the output is well-formed and does not have trailing newlines before the next section.
     // We want to have a single newline between sections, and no trailing newlines at the end of the output.
 
-    RUN(clog_date, arena);
-    clog_ArenaAppend(&arena, "\n");
+    clog_cfgCachePath = cfgCachePath;
 
-    RUN(clog_startargs, arena);
-    clog_ArenaAppend(&arena, "\n");
+    // Sections are separated by a single newline, written before each section
+    // except the first, so that disabled sections leave no stray blank lines.
+    int first = 1;
+#define SECTION(name, f, args...)                      \
+    do {                                               \
+        if (!clog_section_enabled(name)) break;        \
+        if (!first) clog_ArenaAppend(&arena, "\n");    \
+        first = 0;                                     \
+        RUN(f, args);                                  \
+    } while (0)
 
-    RUN(clog_osversion, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_winuptime, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_bios, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_domain, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_who, 10, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_cpuinfo, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_diskinfo, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_winmemory, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_ipconfig, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_winroute, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_winports, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_tcp_connections, arena);
-    clog_ArenaAppend(&arena, "\n");
+    SECTION("date", clog_date, arena);
+    SECTION("startargs", clog_startargs, arena);
+    SECTION("osversion", clog_osversion, arena);
+    SECTION("winuptime", clog_winuptime, arena);
+    SECTION("bios", clog_bios, arena);
+    SECTION("domain", clog_domain, arena);
+    SECTION("who", clog_who, 10, arena);
+    SECTION("cpuinfo", clog_cpuinfo, arena);
+    SECTION("diskinfo", clog_diskinfo, arena);
+    SECTION("winmemory", clog_winmemory, arena);
+    SECTION("ipconfig", clog_ipconfig, arena);
+    SECTION("winroute", clog_winroute, arena);
+    SECTION("winports", clog_winports, arena);
+    SECTION("tcp_connections", clog_tcp_connections, arena);
 
     // The CPU sample window must not overlap other collection, or MrBig would
     // measure its own work as high CPU usage. The window is spent idle instead.
-    LOG_DEBUG("Clientlog start processes query");
-    processes_Handle hProcesses = clog_processes_StartQuery(&arena);
-    RUN(clog_processes_EndAppendQuery, hProcesses, &arena);
-    clog_ArenaAppend(&arena, "\n");
+    if (clog_section_enabled("processes")) {
+        LOG_DEBUG("Clientlog start processes query");
+        processes_Handle hProcesses = clog_processes_StartQuery(&arena);
+        if (!first) clog_ArenaAppend(&arena, "\n");
+        first = 0;
+        RUN(clog_processes_EndAppendQuery, hProcesses, &arena);
+    }
 
-    RUN(clog_runningservices, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_eventlog, 5, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_applications, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_kbs, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_certificates, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_registry, cfgCachePath, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_reboots, 5, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-    RUN(clog_clientversion, arena);
-    clog_ArenaAppend(&arena, "\n");
-
-
-    RUN(clog_clock, arena);
-    // No newline
+    SECTION("runningservices", clog_runningservices, arena);
+    SECTION("eventlog", clog_eventlog, 5, arena);
+    SECTION("applications", clog_applications, arena);
+    SECTION("kbs", clog_kbs, arena);
+    SECTION("certificates", clog_certificates, arena);
+    SECTION("registry", clog_registry, cfgCachePath, arena);
+    SECTION("reboots", clog_reboots, 5, arena);
+    SECTION("looptimes", clog_looptimes, arena);
+    SECTION("clientversion", clog_clientversion, arena);
+    SECTION("clock", clog_clock, arena);
+#undef SECTION
 
     LOG_DEBUG("Clientlog mrsend\n");
     mrsend(mrmachine, (char *)arenaState->Start);

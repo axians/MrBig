@@ -1,3 +1,30 @@
+2026-12-03 Release MrBig-0.26.9
+
+2026-12-03 ext tests with spaces in path
+    The ext test filter now handles absolute paths with spaces, quoted or
+    not, and arguments containing dots or slashes. Previously such tests
+    were skipped as disallowed.
+
+2026-12-02 clientlog looptimes section
+    New clientlog section looptimes reports how many milliseconds each
+    clientlog section and status test took in the last loop.
+
+2026-12-02 clientlog tcp_connections collapse and faster lookups
+    The tcp_connections section now takes one process snapshot per run instead
+    of one per connection, and collapses connections into one row per process
+    and service endpoint. Only the first connection of each collapsed row is
+    shown, with its real values, and reverse DNS only runs once per distinct
+    shown IP. The statistics section still counts every connection.
+
+2026-12-02 clientlog per-section disable
+    Disable individual clientlog sections with a disable directive under
+    [clientlog:<section>], e.g. "[clientlog:kbs]" followed by "disable".
+    Settings are read from both the remote cfg.cache and local mrbig.cfg.
+    Section names: date, startargs, osversion, winuptime, bios, domain, who,
+    cpuinfo, diskinfo, winmemory, ipconfig, winroute, winports,
+    tcp_connections, processes, runningservices, eventlog, applications, kbs,
+    certificates, registry, reboots, looptimes, clientversion, clock.
+
 2026-11-30 Release MrBig-1.0.0-rc1
     First release candidate for MrBig 1.0.0.
     Compared to MrBig-0.26.8, this release candidate has the following changes:

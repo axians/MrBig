@@ -1015,6 +1015,13 @@ VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 	return EXCEPTION_CONTINUE_SEARCH;
 };
 
+#define TIMED_TEST(name, call) \
+	do { \
+		DWORD t0_ = GetTickCount(); \
+		call; \
+		clog_looptime_record(name, GetTickCount() - t0_); \
+	} while (0)
+
 void mrbig(void)
 {
 	char *p;
@@ -1067,35 +1074,35 @@ void mrbig(void)
 			  get_cfg_cache_path());
         check_chunks("after clientlog test");
 
-		cpu();
+		TIMED_TEST("cpu", cpu());
 		check_chunks("after cpu test");
 
-		disk();
+		TIMED_TEST("disk", disk());
 		check_chunks("after disk test");
 
-		memory();
+		TIMED_TEST("memory", memory());
 		check_chunks("after memory test");
 
-		msgs();
+		TIMED_TEST("msgs", msgs());
 		check_chunks("after msgs test");
 
 		if (get_option("ntp", 0)) {
-			ntp_skew();
+			TIMED_TEST("ntp_skew", ntp_skew());
 			check_chunks("after ntp_skew test");
 		} else if (debug > 0) {
 			mrlog("ntp_skew disabled (enable with 'option ntp')");
 		}
 
-		procs();
+		TIMED_TEST("procs", procs());
 		check_chunks("after procs test");
 
-		svcs();
+		TIMED_TEST("svcs", svcs());
 		check_chunks("after svcs test");
 
-		wmi();
+		TIMED_TEST("wmi", wmi());
 		check_chunks("after wmi test");
 
-		if (pickupdir[0]) ext_tests(is_ext_filter_enabled);
+		if (pickupdir[0]) TIMED_TEST("ext_tests", ext_tests(is_ext_filter_enabled));
 
 		lastrun = t;
 		t = time(NULL);

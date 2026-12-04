@@ -38,6 +38,8 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
                                   clog_utils_ConfigSectionLineFn onLine,
                                   void *ctx);
 
+BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize);
+
 /* applications */
 void clog_applications(clog_Arena scratch);
 
@@ -52,6 +54,11 @@ void clog_certificates(clog_Arena scratch);
 
 /* clientversion */
 void clog_clientversion(clog_Arena scratch);
+
+/* looptimes: durations in ms of each clientlog section and status test.
+ * Names must be string literals (stored by pointer). */
+void clog_looptime_record(const char *name, DWORD ms);
+void clog_looptimes(clog_Arena scratch);
 
 /* clock */
 void clog_clock(clog_Arena scratch);
