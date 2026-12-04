@@ -122,7 +122,7 @@ static tcpconnections_ProcessName *tcpconnections_LoadProcessNames(DWORD *count)
                 cap *= 2;
             }
             names[*count].Pid = pe32.th32ProcessID;
-            snprintf(names[*count].Name, sizeof(names[*count].Name), "%s", pe32.szExeFile);
+            snprintf(names[*count].Name, sizeof(names[*count].Name), "%.*s", (int)sizeof(names[*count].Name) - 1, pe32.szExeFile);
             (*count)++;
         } while (Process32Next(hSnapshot, &pe32));
     }
