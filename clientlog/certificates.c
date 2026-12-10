@@ -178,7 +178,7 @@ void clog_certificates(clog_Arena scratch) {
         DWORD issuerSize = CertGetNameStringA(ctx, CERT_NAME_RDN_TYPE, CERT_NAME_ISSUER_FLAG | CERT_NAME_DISABLE_IE4_UTF8_FLAG, &getNameStringType, NULL, 0);
         c.Issuer = clog_ArenaAlloc(&scratch, void, issuerSize);
         LOG_DEBUG("\tcertificates.c: \tGetting issuer RD.");
-        CertGetNameString(ctx, CERT_NAME_RDN_TYPE, CERT_NAME_DISABLE_IE4_UTF8_FLAG, &getNameStringType, c.Issuer, issuerSize);
+        CertGetNameStringA(ctx, CERT_NAME_RDN_TYPE, CERT_NAME_ISSUER_FLAG | CERT_NAME_DISABLE_IE4_UTF8_FLAG, &getNameStringType, c.Issuer, issuerSize);
         LOG_DEBUG("\tcertificates.c: \tIssuer RDN = '%s'.", c.Issuer);
 
         // Intended Purposes
