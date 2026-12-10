@@ -1,3 +1,8 @@
+2026-12-10 clientlog SHA-256 certificate fingerprint
+    Add Finger Print SHA256 as a 64-character hexadecimal digest of the
+    public certificate. Retain the existing SHA-1 Finger Print field and
+    increase the certificate row buffer for the additional metadata.
+
 2026-12-10 clientlog certificate issuer name
     Read the certificate issuer rather than the subject when populating
     Issuer RDN. Use the same issuer flags and ANSI API for the buffer size
