@@ -38,8 +38,19 @@ void clear_cfg(void)
 void add_cfg(char *name, char *cfg)
 {
 	struct config *c;
+	char key[200];
+	unsigned long seconds;
+	char extra;
+	int n;
 
 	if (debug > 1) mrlog("add_cfg(%s, %s)", name, cfg);
+	/* "timeout <seconds>" in any section is kept apart so that the
+	   section's own parser never sees it; see get_cfg_timeout() */
+	n = sscanf(cfg, "timeout %lu %c", &seconds, &extra);
+	if (n == 1 || (n == 2 && extra == '#')) {
+		snprintf(key, sizeof key, "timeout:%s", name);
+		name = key;
+	}
 	for (c = conf; c && strcmp(name, c->name); c = c->next);
 	if (c == NULL) {
 		c = big_malloc("add_cfg", sizeof *c);
@@ -91,6 +102,19 @@ int get_cfg(char *name, char *b, size_t n, int line)
 	}
 	if (debug > 1) mrlog("get_cfg returns %d (%s)", retval, b);
 	return retval;
+}
+
+/* Timeout in seconds from a "timeout <seconds>" line in [category], or -1 if there is none */
+long get_cfg_timeout(char *category)
+{
+	char key[200], b[100];
+	unsigned long seconds;
+
+	snprintf(key, sizeof key, "timeout:%s", category);
+	if (get_cfg(key, b, sizeof b, 0) && sscanf(b, "timeout %lu", &seconds) == 1) {
+		return seconds > 0x7fffffffUL ? 0x7fffffffL : (long)seconds;
+	}
+	return -1;
 }
 
 static void chomp(char *p)
