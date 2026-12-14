@@ -454,6 +454,19 @@ static void free_grace(void)
         }
 }
 
+#define EXT_TESTS_TIMEOUT_S 900
+
+/* Timeout for a test or clientlog section, from "timeout <seconds>" in its own [section]
+   of the config, else a plain "timeout <seconds>" line at the top. 0 means no limit. */
+static DWORD lookup_timeout_ms(const char *name)
+{
+	long seconds = get_cfg_timeout((char *)name);
+
+	if (seconds < 0) seconds = get_cfg_timeout("mrbig");
+	if (seconds < 0) return CLOG_TIMEOUT_UNSET;
+	return seconds > (long)(MAXDWORD / 1000) ? 0 : (DWORD)seconds * 1000;
+}
+
 static time_t lookup_grace(char *test)
 {
         struct gracetime *gt;
@@ -1015,12 +1028,59 @@ VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 	return EXCEPTION_CONTINUE_SEARCH;
 };
 
-#define TIMED_TEST(name, call) \
-	do { \
-		DWORD t0_ = GetTickCount(); \
-		call; \
-		clog_looptime_record(name, GetTickCount() - t0_); \
-	} while (0)
+struct test_run {
+	void (*fn)(void);
+};
+
+static void test_trampoline(void *p)
+{
+	((struct test_run *)p)->fn();
+}
+
+static void ext_tests_thunk(void)
+{
+	ext_tests(is_ext_filter_enabled);
+}
+
+/*
+ * Run one test on a worker thread. If it hangs for longer than its timeout
+ * (see "timeout" in mrbig.cfg) or crashes, it is abandoned so that the main
+ * loop keeps going. status_name, if set, gets a yellow status explaining why.
+ */
+static void run_test(char *name, char *cfg_section, char *status_name, void (*fn)(void), unsigned long default_timeout_s)
+{
+	struct test_run run = { fn };
+	DWORD timeout_ms = lookup_timeout_ms(cfg_section);
+	DWORD t0 = GetTickCount();
+	DWORD detail = 0;
+	char msg[256];
+	int result;
+
+	if (timeout_ms == CLOG_TIMEOUT_UNSET) timeout_ms = default_timeout_s * 1000;
+
+	result = clog_RunWithTimeout(name, timeout_ms, test_trampoline, &run, &detail);
+	clog_looptime_record(name, GetTickCount() - t0);
+	if (result == CLOG_TASK_OK) return;
+
+	switch (result) {
+	case CLOG_TASK_TIMEOUT:
+		snprintf(msg, sizeof msg, "&yellow The %s test timed out after %lu s and was skipped\n",
+			name, (unsigned long)(detail / 1000));
+		break;
+	case CLOG_TASK_CRASHED:
+		snprintf(msg, sizeof msg, "&yellow The %s test crashed (exception 0x%08lX) and was skipped\n",
+			name, (unsigned long)detail);
+		break;
+	default:
+		snprintf(msg, sizeof msg, "&yellow The %s test could not be started (error %lu)\n",
+			name, (unsigned long)detail);
+		break;
+	}
+	mrlog("%s", msg);
+	if (status_name) mrsend(mrmachine, status_name, "yellow", msg);
+}
+
+#define TIMED_TEST(name, section, status, fn) run_test(name, section, status, fn, CLOG_DEFAULT_TIMEOUT_S)
 
 void mrbig(void)
 {
@@ -1069,40 +1129,42 @@ void mrbig(void)
 			snprcat(now, sizeof now, " [%s]", hostname);
 		}
 
+		clog_timeout_lookup = &lookup_timeout_ms;
+		clog_errlog = &mrlog;
 		clientlog(mrmachine, &mrsend_clientlog,
 			  debug ? &mrlog : (void (*)(char *,...))NULL,
 			  get_cfg_cache_path());
         check_chunks("after clientlog test");
 
-		TIMED_TEST("cpu", cpu());
+		TIMED_TEST("cpu", "cpu", "cpu", cpu);
 		check_chunks("after cpu test");
 
-		TIMED_TEST("disk", disk());
+		TIMED_TEST("disk", "disk", "disk", disk);
 		check_chunks("after disk test");
 
-		TIMED_TEST("memory", memory());
+		TIMED_TEST("memory", "memory", "memory", memory);
 		check_chunks("after memory test");
 
-		TIMED_TEST("msgs", msgs());
+		TIMED_TEST("msgs", "msgs", "msgs", msgs);
 		check_chunks("after msgs test");
 
 		if (get_option("ntp", 0)) {
-			TIMED_TEST("ntp_skew", ntp_skew());
+			TIMED_TEST("ntp_skew", "ntp_skew", "ntp-skew", ntp_skew);
 			check_chunks("after ntp_skew test");
 		} else if (debug > 0) {
 			mrlog("ntp_skew disabled (enable with 'option ntp')");
 		}
 
-		TIMED_TEST("procs", procs());
+		TIMED_TEST("procs", "procs", "procs", procs);
 		check_chunks("after procs test");
 
-		TIMED_TEST("svcs", svcs());
+		TIMED_TEST("svcs", "svcs", "svcs", svcs);
 		check_chunks("after svcs test");
 
-		TIMED_TEST("wmi", wmi());
+		TIMED_TEST("wmi", "wmi", NULL, wmi);
 		check_chunks("after wmi test");
 
-		if (pickupdir[0]) TIMED_TEST("ext_tests", ext_tests(is_ext_filter_enabled));
+		if (pickupdir[0]) run_test("ext_tests", "ext", NULL, ext_tests_thunk, EXT_TESTS_TIMEOUT_S);
 
 		lastrun = t;
 		t = time(NULL);
