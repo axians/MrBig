@@ -34,6 +34,12 @@ build_x86 build_x64:
 $(ODIR)/%.o: %.c
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -c -o $@ $<
 
+$(CURDIR)/windows_features_script.h: windows_features.ps1
+	sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $< > $@
+
+$(ODIR)/windows_features.o: windows_features.c $(CURDIR)/windows_features_script.h
+	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -I. -c -o $@ $<
+
 clientlog.o: clientlog.c clientlog.h $(OBJ) $(ODIR)/utils.o $(ODIR)/arena.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -c -o $@ $<
 
@@ -137,3 +143,4 @@ clean:
 
 .clean:
 	find . -type f \( -name '*.o' -or -name '*.exe' \)  -exec rm {} +
+	rm -f windows_features_script.h
