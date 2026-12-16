@@ -15,7 +15,7 @@ else
 endif
 
 ODIR = .
-_OBJ = applications.o bios.o certificates.o clientversion.o clock.o cpuinfo.o date.o domain.o dotnet.o diskinfo.o eventlog.o ipconfig.o kbs.o looptimes.o osversion.o processes.o reboots.o registry.o runningservices.o startargs.o tcpconnections.o who.o winmemory.o winports.o winroute.o winuptime.o
+_OBJ = applications.o bios.o certificates.o clientversion.o clock.o cpuinfo.o date.o domain.o dotnet.o diskinfo.o eventlog.o ipconfig.o kbs.o looptimes.o osversion.o processes.o reboots.o registry.o runningservices.o startargs.o tcpconnections.o who.o windows_features.o winmemory.o winports.o winroute.o winuptime.o
 OBJ = $(patsubst %,$(ODIR)/%,$(_OBJ))
 
 exe: x86.exe x64.exe
@@ -110,6 +110,9 @@ tcpconnections: $(ODIR)/tcpconnections.o $(ODIR)/utils.o $(ODIR)/arena.o
 
 who: $(ODIR)/who.o $(ODIR)/utils.o $(ODIR)/arena.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^ -lwtsapi32
+
+windows_features: $(ODIR)/windows_features.o $(ODIR)/utils.o $(ODIR)/arena.o
+	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^
 
 winmemory: $(ODIR)/winmemory.o $(ODIR)/utils.o $(ODIR)/arena.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^ -lpdh

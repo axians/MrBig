@@ -108,6 +108,9 @@ void clog_runningservices(clog_Arena scratch);
 /* who */
 void clog_who(DWORD maxNumSessions, clog_Arena scratch);
 
+/* Windows Server features */
+void clog_windows_features(clog_Arena scratch);
+
 /* winmemory */
 void clog_winmemory(clog_Arena scratch);
 
