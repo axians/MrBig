@@ -454,7 +454,7 @@ static void free_grace(void)
         }
 }
 
-#define EXT_TESTS_TIMEOUT_S 900
+#define EXT_TESTS_TIMEOUT_S 300
 
 /* Timeout for a test or clientlog section, from "timeout <seconds>" in its own [section]
    of the config, else a plain "timeout <seconds>" line at the top. 0 means no limit. */

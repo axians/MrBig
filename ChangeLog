@@ -7,7 +7,7 @@
     in their section. Configure with "timeout <seconds>" in the test's own
     section ([wmi], [ext], [disk], [clientlog:eventlog], ...) in mrbig.cfg or
     minicfg config, or at the top level for all (0 = no limit).
-    Default 60 s (900 s for ext).
+    Default 60 s (300 s for ext).
 
 2026-12-10 clientlog SHA-256 certificate fingerprint
     Add Finger Print SHA256 as a 64-character hexadecimal digest of the
