@@ -1,26 +1,102 @@
 #include "clientlog.h"
 
-void clog_windows_features(clog_Arena scratch) {
+enum {
+    WINDOWS_FEATURES_INSTALLED = 1,
+    WINDOWS_FEATURES_NOT_INSTALLED = 2,
+    WINDOWS_FEATURES_AVAILABLE = 4,
+    WINDOWS_FEATURES_NOT_AVAILABLE = 8,
+    WINDOWS_FEATURES_INCLUDE_AVAILABLE = 16
+};
+
+static BOOL windows_features_ParseFilter(const CHAR *path, DWORD lineNo,
+                                         const CHAR *line, void *ctx) {
+    CHAR command[16], first[16], second[16], extra[2];
+    unsigned int *mask = ctx;
+    int count = sscanf(line, "%15s %15s %15s %1s", command, first, second, extra);
+
+    if (count == 1 && _stricmp(command, "disable") == 0) return TRUE;
+    if (count == 2 && _stricmp(command, "include") == 0 &&
+        _stricmp(first, "available") == 0) {
+        *mask |= WINDOWS_FEATURES_INCLUDE_AVAILABLE;
+        return TRUE;
+    }
+    if (count >= 1 && _stricmp(command, "filter") == 0) {
+        if (count == 2 && _stricmp(first, "installed") == 0)
+            *mask |= WINDOWS_FEATURES_INSTALLED;
+        else if (count == 2 && _stricmp(first, "available") == 0)
+            *mask |= WINDOWS_FEATURES_AVAILABLE;
+        else if (count == 3 && _stricmp(first, "not") == 0 &&
+                 _stricmp(second, "installed") == 0)
+            *mask |= WINDOWS_FEATURES_NOT_INSTALLED;
+        else if (count == 3 && _stricmp(first, "not") == 0 &&
+                 _stricmp(second, "available") == 0)
+            *mask |= WINDOWS_FEATURES_NOT_AVAILABLE;
+        else
+            LOG_DEBUG("\twindows_features.c: Invalid filter at %s:%lu: %s.",
+                      path, (unsigned long)lineNo, line);
+    }
+    return TRUE;
+}
+
+void clog_windows_features(const char *cfgCachePath, clog_Arena scratch) {
     static const char script[] =
         "$ErrorActionPreference='Stop';"
         "try {"
         "Import-Module ServerManager -ErrorAction Stop;"
-        "$features=@(Get-WindowsFeature -ErrorAction Stop | Sort-Object Name);"
-        "if($features.Count -eq 0){'(No Windows Server features returned)'}"
-        "foreach($f in $features){"
-        "$state=$f.InstallState;"
-        "if($null -eq $state -or '' -eq [string]$state){"
-        "if($f.Installed){$state='Installed'}else{$state='NotInstalled'}"
+        "function Get-FeatureState($f){"
+        "if($null -eq $f.InstallState -or '' -eq [string]$f.InstallState){"
+        "if($f.Installed){'Installed'}else{'NotInstalled'}"
+        "}else{[string]$f.InstallState}"
         "};"
-        "((''+$f.Name) -replace '[\\r\\n\\t]',' ') + [char]9 + "
+        "$features=@(Get-WindowsFeature -ErrorAction Stop | Where-Object {"
+        "$available=($_.InstallState -eq 'Available') -or "
+        "((($null -eq $_.InstallState) -or ('' -eq [string]$_.InstallState)) "
+        "-and -not $_.Installed);"
+        "($mask -eq 0) -or "
+        "(($mask -band 1) -and $_.Installed) -or "
+        "(($mask -band 2) -and -not $_.Installed) -or "
+        "(($mask -band 4) -and $available) -or "
+        "(($mask -band 8) -and -not $available)"
+        "} | Sort-Object -Property "
+        "@{Expression={if((Get-FeatureState $_) -eq 'Installed'){0}else{1}}},"
+        "@{Expression={Get-FeatureState $_}},Name);"
+        "$width=50;"
+        "foreach($f in $features){"
+        "$name=(''+$f.Name) -replace '[\\r\\n\\t]',' ';"
+        "if($name.Length -gt $width){$width=$name.Length}"
+        "};"
+        "'FeatureName'.PadRight($width) + '  State';"
+        "if($features.Count -eq 0){"
+        "if($mask -eq 0){'(No Windows Server features returned)'}"
+        "else{'(No matching Windows Server features)'}"
+        "}"
+        "foreach($f in $features){"
+        "$name=(''+$f.Name) -replace '[\\r\\n\\t]',' ';"
+        "$state=Get-FeatureState $f;"
+        "$name.PadRight($width) + '  ' + "
         "((''+$state) -replace '[\\r\\n\\t]',' ')"
         "}"
         "} catch { 'Windows features error: ' + ($_.Exception.Message -replace '[\\r\\n\\t]',' ') }";
-    char windows[MAX_PATH], command[4096];
+    char windows[MAX_PATH], localPath[MAX_PATH], command[4096];
     BOOL wow64 = FALSE;
     UINT len;
+    unsigned int mask = 0;
 
-    clog_ArenaAppend(&scratch, "[windows_features]\nFeatureName\tState\n");
+    if (cfgCachePath)
+        clog_utils_ReadConfigSection(cfgCachePath, "windows_features",
+                                     windows_features_ParseFilter, &mask);
+    if (clog_utils_BuildLocalConfigPath(localPath, sizeof(localPath)))
+        clog_utils_ReadConfigSection(localPath, "windows_features",
+                                     windows_features_ParseFilter, &mask);
+
+    if (mask & WINDOWS_FEATURES_INCLUDE_AVAILABLE) {
+        mask &= ~WINDOWS_FEATURES_INCLUDE_AVAILABLE;
+        if (mask) mask |= WINDOWS_FEATURES_AVAILABLE;
+    } else if (!mask) {
+        mask = WINDOWS_FEATURES_NOT_AVAILABLE;
+    }
+
+    clog_ArenaAppend(&scratch, "[windows_features]\n");
     len = GetWindowsDirectoryA(windows, sizeof(windows));
     if (!len || len >= sizeof(windows)) {
         clog_ArenaAppend(&scratch, "Windows features error: cannot locate Windows directory\n");
@@ -32,8 +108,8 @@ void clog_windows_features(clog_Arena scratch) {
     }
     int n = snprintf(command, sizeof(command),
                      "\"%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-                     "-NoProfile -NonInteractive -Command \"%s\"",
-                     windows, wow64 ? "Sysnative" : "System32", script);
+                     "-NoProfile -NonInteractive -Command \"$mask=%u;%s\"",
+                     windows, wow64 ? "Sysnative" : "System32", mask, script);
     if (n < 0 || (size_t)n >= sizeof(command)) {
         clog_ArenaAppend(&scratch, "Windows features error: command too long\n");
         return;
@@ -44,9 +120,11 @@ void clog_windows_features(clog_Arena scratch) {
 }
 
 #ifdef STANDALONE
+void (*clog_mrlog)(char *fmt, ...) = NULL;
+
 int main(void) {
     clog_ArenaState *st = clog_ArenaMake(0x10000);
-    clog_windows_features(st->Memory);
+    clog_windows_features(NULL, st->Memory);
     printf("%s", st->Start);
     clog_ArenaFreeAll(st);
     return 0;
