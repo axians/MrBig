@@ -92,7 +92,8 @@ static BOOL dotnet_IIS(clog_Arena *a) {
         clog_ArenaAppend(a, "Error: cannot read IIS version (%ld)\n", status);
         return FALSE;
     }
-    clog_ArenaAppend(a, "IIS\t%lu.%lu\n", (unsigned long)major, (unsigned long)minor);
+    clog_ArenaAppend(a, "Product\tVersion\nIIS\t%lu.%lu\n",
+                     (unsigned long)major, (unsigned long)minor);
     return major >= 7;
 }
 
@@ -163,7 +164,7 @@ static void dotnet_IISModules(clog_Arena *a) {
         clog_ArenaAppend(a, "IIS modules error: command too long\n");
         return;
     }
-    clog_ArenaAppend(a, "IIS modules:\n");
+    clog_ArenaAppend(a, "IIS modules:\nType\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
     clog_utils_RunCmdSynchronouslyWithTimeout(command, *a, 15000);
     clog_ArenaAppend(a, "\n");
 }
@@ -250,8 +251,10 @@ void clog_dotnet(clog_Arena scratch) {
     SYSTEM_INFO system;
     int found = 0;
     clog_ArenaAppend(&scratch, "[dotnet]\n");
+    clog_ArenaAppend(&scratch, ".NET Framework:\nProduct\tVersion\tBuild\tRelease\n");
     dotnet_Framework(&scratch, &found);
 
+    clog_ArenaAppend(&scratch, ".NET runtimes and SDKs:\nProduct\tVersion\tArchitecture\tPath\n");
     GetNativeSystemInfo(&system);
     if (system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) {
         dotnet_Architecture(&scratch, "x86", "ProgramFiles", 0, &found);
