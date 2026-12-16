@@ -18,7 +18,7 @@ DWORD (*clog_timeout_lookup)(const char *name) = NULL;
 void (*clog_errlog)(char *fmt, ...) = NULL;
 char clog_LastCrashInfo[640] = "";
 
-#define WATCHDOG_MAX_FRAMES 12
+#define WATCHDOG_MAX_FRAMES 16
 
 typedef struct {
     clog_TaskFn Fn;
@@ -49,34 +49,116 @@ const char *clog_ExceptionName(DWORD code) {
     }
 }
 
-// Formats an address as "module+0xOFFSET (0xVMA)". VMA is the address as recorded in
-// the file (preferred image base + offset), which is what addr2line expects.
-int clog_FormatAddr(char *buf, size_t size, void *addr) {
-    HMODULE mod = NULL;
-    char path[MAX_PATH];
-    const char *base;
-    ULONG_PTR off, vma;
-    IMAGE_DOS_HEADER *dos;
+// The loader rewrites ImageBase in the mapped header after relocating, so the
+// preferred base (what addr2line needs) has to be read from the file on disk.
+static ULONGLONG watchdog_FileImageBase(const char *path) {
+    unsigned char hdr[1024];
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)hdr;
     IMAGE_NT_HEADERS *nt;
+    ULONGLONG base = 0;
+    FILE *f = fopen(path, "rb");
 
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)addr, &mod) &&
-        GetModuleFileNameA(mod, path, sizeof(path)) > 0) {
-        base = strrchr(path, '\\');
-        base = base ? base + 1 : path;
-        off = (ULONG_PTR)addr - (ULONG_PTR)mod;
-        dos = (IMAGE_DOS_HEADER *)mod;
-        nt = (IMAGE_NT_HEADERS *)((BYTE *)mod + dos->e_lfanew);
-        vma = (ULONG_PTR)nt->OptionalHeader.ImageBase + off;
-        return snprintf(buf, size, "%s+0x%lX (0x%llX)", base, (unsigned long)off, (unsigned long long)vma);
+    if (f == NULL)
+        return 0;
+    if (fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) && dos->e_magic == IMAGE_DOS_SIGNATURE &&
+        (size_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS) <= sizeof(hdr)) {
+        nt = (IMAGE_NT_HEADERS *)(hdr + dos->e_lfanew);
+        if (nt->Signature == IMAGE_NT_SIGNATURE)
+            base = (ULONGLONG)nt->OptionalHeader.ImageBase;
     }
-    return snprintf(buf, size, "0x%p", addr);
+    fclose(f);
+    return base;
 }
 
-static void watchdog_Describe(watchdog_Task *task, DWORD code, EXCEPTION_RECORD *er) {
+// Resolves an address to its module file path, offset and file-relative address
+// (preferred image base + offset, which is what addr2line expects; 0 if unknown).
+int clog_ResolveAddr(void *addr, char *path, size_t pathSize, unsigned long *off, ULONGLONG *vma) {
+    HMODULE mod = NULL;
+    ULONGLONG imageBase;
+
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)addr, &mod) ||
+        GetModuleFileNameA(mod, path, (DWORD)pathSize) == 0)
+        return 0;
+    *off = (unsigned long)((ULONG_PTR)addr - (ULONG_PTR)mod);
+    imageBase = watchdog_FileImageBase(path);
+    *vma = imageBase ? imageBase + *off : 0;
+    return 1;
+}
+
+// Formats an address as "module+0xOFFSET (0xVMA)".
+int clog_FormatAddr(char *buf, size_t size, void *addr) {
+    char path[MAX_PATH];
+    const char *base;
+    unsigned long off;
+    ULONGLONG vma;
+
+    if (!clog_ResolveAddr(addr, path, sizeof(path), &off, &vma))
+        return snprintf(buf, size, "0x%p", addr);
+    base = strrchr(path, '\\');
+    base = base ? base + 1 : path;
+    if (vma == 0)
+        return snprintf(buf, size, "%s+0x%lX", base, off);
+    return snprintf(buf, size, "%s+0x%lX (0x%llX)", base, off, vma);
+}
+
+// Walks the stack of a (crashed) context. frames[0] is the faulting address; the rest
+// are call sites (return address - 1, so addr2line reports the calling line).
+// 64-bit uses the unwind tables so inlined/tail-called/frameless code is handled;
+// 32-bit follows the ebp chain (the build keeps frame pointers).
+int clog_UnwindStack(CONTEXT *ctx, void **frames, int max) {
+    int n = 0;
+#ifdef _WIN64
+    CONTEXT c = *ctx;
+
+    while (n < max) {
+        DWORD64 ip = c.Rip, imageBase, establisher;
+        PRUNTIME_FUNCTION fn;
+        PVOID handlerData = NULL;
+
+        if (ip == 0)
+            break;
+        frames[n] = (void *)(n == 0 ? ip : ip - 1);
+        n++;
+        fn = RtlLookupFunctionEntry(ip - (n > 1 ? 1 : 0), &imageBase, NULL);
+        if (fn != NULL) {
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ip, fn, &c, &handlerData, &establisher, NULL);
+        } else {
+            // Leaf function without unwind data: the return address is on top of the stack.
+            if (c.Rsp < 0x10000 || IsBadReadPtr((void *)c.Rsp, sizeof(DWORD64)))
+                break;
+            c.Rip = *(DWORD64 *)c.Rsp;
+            c.Rsp += sizeof(DWORD64);
+        }
+    }
+#else
+    DWORD frame = ctx->Ebp;
+
+    if (max > 0 && ctx->Eip != 0)
+        frames[n++] = (void *)ctx->Eip;
+    while (n < max) {
+        DWORD ret, prev;
+
+        if (frame < 0x10000 || (frame & 3) != 0 || IsBadReadPtr((void *)frame, 8))
+            break;
+        prev = *(DWORD *)frame;
+        ret = *((DWORD *)frame + 1);
+        if (ret == 0)
+            break;
+        frames[n++] = (void *)(ULONG_PTR)(ret - 1);
+        if (prev <= frame)
+            break;
+        frame = prev;
+    }
+#endif
+    return n;
+}
+
+static void watchdog_Describe(watchdog_Task *task, DWORD code, EXCEPTION_RECORD *er, CONTEXT *ctx) {
     char *p = task->Info, *end = task->Info + sizeof(task->Info);
     void *frames[WATCHDOG_MAX_FRAMES];
     const char *name = clog_ExceptionName(code);
-    USHORT n, i;
+    CONTEXT local;
+    int n, i;
     char addr[MAX_PATH + 32];
     int w;
 
@@ -96,7 +178,11 @@ static void watchdog_Describe(watchdog_Task *task, DWORD code, EXCEPTION_RECORD 
         p += w > 0 ? w : 0;
     }
 
-    n = CaptureStackBackTrace(0, WATCHDOG_MAX_FRAMES, frames, NULL);
+    if (ctx == NULL) {
+        RtlCaptureContext(&local);
+        ctx = &local;
+    }
+    n = clog_UnwindStack(ctx, frames, WATCHDOG_MAX_FRAMES);
     if (n > 0 && p < end) {
         w = snprintf(p, end - p, "; stack:");
         p += w > 0 ? w : 0;
@@ -116,7 +202,7 @@ static LONG WINAPI watchdog_UnhandledFilter(EXCEPTION_POINTERS *ep) {
         return watchdog_prevFilter ? watchdog_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
 
     task->ExceptionCode = ep->ExceptionRecord->ExceptionCode;
-    watchdog_Describe(task, task->ExceptionCode, ep->ExceptionRecord);
+    watchdog_Describe(task, task->ExceptionCode, ep->ExceptionRecord, ep->ContextRecord);
     _endthreadex(WATCHDOG_EXIT_CRASH);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -126,7 +212,7 @@ static void watchdog_AbortHandler(int sig) {
 
     if (task != NULL) {
         task->ExceptionCode = (DWORD)sig;
-        watchdog_Describe(task, (DWORD)sig, NULL);
+        watchdog_Describe(task, (DWORD)sig, NULL, NULL);
         _endthreadex(WATCHDOG_EXIT_CRASH);
     }
     signal(sig, SIG_DFL);

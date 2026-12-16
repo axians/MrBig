@@ -964,21 +964,34 @@ void mrsend_clientlog(char *machine, char *message) {
 static volatile LONG crash_reports = 0;
 #define MAX_CRASH_REPORTS 5
 
+static ULONGLONG crash_vmas[40];
+static int crash_nvmas;
+
 static void crash_addr(FILE *f, const char *label, void *addr) {
-	char buf[MAX_PATH + 64];
+	char buf[MAX_PATH + 64], path[MAX_PATH], self[MAX_PATH];
+	unsigned long off;
+	ULONGLONG vma;
+
 	clog_FormatAddr(buf, sizeof buf, addr);
 	fprintf(f, "%s%s\n", label, buf);
+	/* remember addresses inside our own exe for the addr2line command line */
+	if (crash_nvmas < 40 && clog_ResolveAddr(addr, path, sizeof path, &off, &vma) && vma != 0 &&
+	    GetModuleFileName(NULL, self, sizeof self) && !_stricmp(path, self) &&
+	    (crash_nvmas == 0 || crash_vmas[crash_nvmas - 1] != vma))
+		crash_vmas[crash_nvmas++] = vma;
 }
 
 static LONG CALLBACK
 VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 	EXCEPTION_RECORD* e = ExceptionInfo->ExceptionRecord;
 	CONTEXT* ctx = ExceptionInfo->ContextRecord;
-	DWORD_REG frame, prevframe, ret;
+	void *frames[32];
+	int nframes;
 	const char *name;
 	char label[48];
 	int i;
 	FILE* f;
+	char self[MAX_PATH];
 	time_t t;
 
 	/* First-chance handler: ignore informational/warning codes and C++ exceptions,
@@ -993,6 +1006,7 @@ VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 		return EXCEPTION_CONTINUE_SEARCH;
 
 	t = time(NULL);
+	crash_nvmas = 0;
 	name = clog_ExceptionName(e->ExceptionCode);
 	fprintf(f, "\nMrBig detected an exception at %s", ctime(&t));
 	fprintf(f, "Version: %s, thread %lu\n", VERSION, (unsigned long)GetCurrentThreadId());
@@ -1004,35 +1018,31 @@ VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 		        e->ExceptionInformation[0] == 0 ? "reading" : e->ExceptionInformation[0] == 1 ? "writing" : "executing",
 		        (void*)e->ExceptionInformation[1]);
 	}
-	fprintf(f, "(The address in parentheses can be given directly to addr2line -p -f -C -e mrbig.exe)\n");
 
 #ifdef _WIN64
 	fprintf(f, "Registers: rip=%p rsp=%p rbp=%p rax=%p rbx=%p rcx=%p rdx=%p\n",
 	        (void*)ctx->Rip, (void*)ctx->Rsp, (void*)ctx->Rbp, (void*)ctx->Rax, (void*)ctx->Rbx,
 	        (void*)ctx->Rcx, (void*)ctx->Rdx);
-	frame = ctx->Rbp;
 #else
 	fprintf(f, "Registers: eip=%p esp=%p ebp=%p eax=%p ebx=%p ecx=%p edx=%p\n",
 	        (void*)ctx->Eip, (void*)ctx->Esp, (void*)ctx->Ebp, (void*)ctx->Eax, (void*)ctx->Ebx,
 	        (void*)ctx->Ecx, (void*)ctx->Edx);
-	frame = ctx->Ebp;
 #endif
 
 	fprintf(f, "CALL STACK:\n");
-	crash_addr(f, "  crash: ", e->ExceptionAddress);
-	for (i = 0; i < 32; i++) {
-		fflush(f);
-		if (frame < 0x10000 || (frame & (sizeof(DWORD_REG) - 1)) != 0 || IsBadReadPtr((void*)frame, 2 * sizeof(DWORD_REG))) {
-			fprintf(f, "  frame %p looks invalid. stop.\n", (void*)frame);
-			break;
-		}
-		prevframe = *(DWORD_REG*)frame;
-		ret = *(((DWORD_REG*)frame) + 1);
-		snprintf(label, sizeof label, "  #%d called from ", i);
-		crash_addr(f, label, (void*)ret);
-		if (prevframe <= frame)
-			break;
-		frame = prevframe;
+	nframes = clog_UnwindStack(ctx, frames, 32);
+	for (i = 0; i < nframes; i++) {
+		snprintf(label, sizeof label, i == 0 ? "  crash: " : "  #%d called from ", i - 1);
+		crash_addr(f, label, frames[i]);
+	}
+
+	if (crash_nvmas > 0 && GetModuleFileName(NULL, self, sizeof self)) {
+		const char *filename = strrchr(self, '\\');
+		filename = filename ? filename + 1 : self;
+		fprintf(f, "To resolve (use the exact exe that crashed, with debug info):\n  addr2line -p -f -C -e \"%s\"", filename);
+		for (i = 0; i < crash_nvmas; i++)
+			fprintf(f, " 0x%llX", crash_vmas[i]);
+		fprintf(f, "\n");
 	}
 	fclose(f);
 

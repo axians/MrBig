@@ -63,7 +63,7 @@ void add_cfg(char *name, char *cfg)
 	snprcat(c->cfg, CFG_MAX, "%s\n", cfg);
 }
 
-int get_cfg(char *name, char *b, size_t n, int line)
+static int get_cfg_internal(char *name, char *b, size_t n, int line, int log_missing)
 {
 	struct config *c;
 	char *p, *q;
@@ -75,7 +75,7 @@ int get_cfg(char *name, char *b, size_t n, int line)
 
 	for (c = conf; c && strcmp(name, c->name); c = c->next);
 	if (c == NULL) {
-		if (debug) mrlog("get_cfg can't find key %s", name);
+		if (debug && log_missing) mrlog("get_cfg can't find key %s", name);
 		return 0;
 	}
 
@@ -104,6 +104,11 @@ int get_cfg(char *name, char *b, size_t n, int line)
 	return retval;
 }
 
+int get_cfg(char *name, char *b, size_t n, int line)
+{
+	return get_cfg_internal(name, b, n, line, 1);
+}
+
 /* Timeout in seconds from a "timeout <seconds>" line in [category], or -1 if there is none */
 long get_cfg_timeout(char *category)
 {
@@ -111,7 +116,7 @@ long get_cfg_timeout(char *category)
 	unsigned long seconds;
 
 	snprintf(key, sizeof key, "timeout:%s", category);
-	if (get_cfg(key, b, sizeof b, 0) && sscanf(b, "timeout %lu", &seconds) == 1) {
+	if (get_cfg_internal(key, b, sizeof b, 0, 0) && sscanf(b, "timeout %lu", &seconds) == 1) {
 		return seconds > 0x7fffffffUL ? 0x7fffffffL : (long)seconds;
 	}
 	return -1;

@@ -30,6 +30,8 @@ typedef void (*clog_TaskFn)(void *ctx);
  * detail: timeout in ms, exception code or errno depending on the result. */
 int clog_RunWithTimeout(const char *name, DWORD timeoutMs, clog_TaskFn fn, void *ctx, DWORD *detail);
 void clog_WatchdogInstall(void);
+int clog_ResolveAddr(void *addr, char *path, size_t pathSize, unsigned long *off, ULONGLONG *vma);
+int clog_UnwindStack(CONTEXT *ctx, void **frames, int max); // frames[0] = fault address, rest = call sites
 int clog_FormatAddr(char *buf, size_t size, void *addr); // "module+0xOFF (0xVMA)", VMA is for addr2line
 const char *clog_ExceptionName(DWORD code);
 extern char clog_LastCrashInfo[640]; // fault location and backtrace of the last crashed task

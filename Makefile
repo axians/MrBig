@@ -50,7 +50,7 @@ FILEVER_COMMA = $(shell echo $(VERSION) | sed 's/-.*//' | awk -F. '{printf "%s,%
 ifeq ($(DEV),1)
 # Dev/Beta: 1.2.3.4-betaYYMMDDHHMM+HASH[-dirty]
 	FILEVER_STR := $(VERSION)-dev\ \($(BRANCH)@$(GIT_HASH)$(GIT_DIRTY)\)
-	CFLAGS=-Wall -O -g -DDEBUG -ggdb -DPACKAGE=\"$(PACKAGE)\" -DVERSION=\"$(FILEVER_STR)\"
+	CFLAGS=-Wall -O -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -g -DDEBUG -ggdb -DPACKAGE=\"$(PACKAGE)\" -DVERSION=\"$(FILEVER_STR)\"
 else ifeq ($(PR),1)
 # PR
 	FILEVER_STR := $(VERSION)-pr\ \($(BRANCH)@$(GIT_HASH)$(GIT_DIRTY)\)

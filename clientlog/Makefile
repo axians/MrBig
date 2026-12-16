@@ -11,7 +11,7 @@ ifeq ($(DEV),1)
 	CFLAGS=-Wall -g -ggdb -DDEBUG -O -DPACKAGE=\"$(PACKAGE)\" -DVERSION=\"$(VERSION)\"
 else
 # Release: 1.2.3.4
-	CFLAGS = -Wall -Werror -O2 -DPACKAGE=\"$(PACKAGE)\" -DVERSION=\"$(VERSION)\"
+	CFLAGS = -Wall -Werror -O2 -g -ggdb -DPACKAGE=\"$(PACKAGE)\" -DVERSION=\"$(VERSION)\"
 endif
 
 ODIR = .
