@@ -961,72 +961,83 @@ void mrsend_clientlog(char *machine, char *message) {
 #define DWORD_REG uint32_t
 #endif
 
-static volatile int double_fault = 0;
+static volatile LONG crash_reports = 0;
+#define MAX_CRASH_REPORTS 5
+
+static void crash_addr(FILE *f, const char *label, void *addr) {
+	char buf[MAX_PATH + 64];
+	clog_FormatAddr(buf, sizeof buf, addr);
+	fprintf(f, "%s%s\n", label, buf);
+}
+
 static LONG CALLBACK
 VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 	EXCEPTION_RECORD* e = ExceptionInfo->ExceptionRecord;
 	CONTEXT* ctx = ExceptionInfo->ContextRecord;
-	DWORD_REG frame;
-	DWORD_REG prevframe;
-	DWORD_REG ret;
+	DWORD_REG frame, prevframe, ret;
+	const char *name;
+	char label[48];
 	int i;
 	FILE* f;
 	time_t t;
 
-	if (double_fault != 0)
+	/* First-chance handler: ignore informational/warning codes and C++ exceptions,
+	   which are routinely raised and handled. */
+	if ((e->ExceptionCode >> 30) != 3 || e->ExceptionCode == 0xE06D7363)
 		return EXCEPTION_CONTINUE_SEARCH;
-	double_fault = 1;
+	if (InterlockedIncrement(&crash_reports) > MAX_CRASH_REPORTS)
+		return EXCEPTION_CONTINUE_SEARCH;
 
 	f = fopen("c:\\mrbig_crash.txt", "a");
 	if (!f)
 		return EXCEPTION_CONTINUE_SEARCH;
 
 	t = time(NULL);
-	fprintf(f, "MrBig detected an unhandled Exception at %s", ctime(&t));
-	fprintf(f, "ExceptionCode: 0x%08X\n", (unsigned int)e->ExceptionCode);
-	fprintf(f, "ExceptionFlags: 0x%08X\n", (unsigned int)e->ExceptionFlags);
-	fprintf(f, "ExceptionAddress: 0x%p\n", e->ExceptionAddress);
-	fprintf(f, "NumberParameters: 0x%08X\n", (unsigned int)e->NumberParameters);
-	for (i = 0; i < e->NumberParameters; i++) {
-		fprintf(f, "ExceptionInformation[%i]: 0x%08X\n", i, (unsigned int)e->ExceptionInformation[i]);
+	name = clog_ExceptionName(e->ExceptionCode);
+	fprintf(f, "\nMrBig detected an exception at %s", ctime(&t));
+	fprintf(f, "Version: %s, thread %lu\n", VERSION, (unsigned long)GetCurrentThreadId());
+	fprintf(f, "ExceptionCode: 0x%08X (%s)\n", (unsigned int)e->ExceptionCode, name ? name : "unknown");
+	crash_addr(f, "ExceptionAddress: ", e->ExceptionAddress);
+	if ((e->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || e->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
+	    e->NumberParameters >= 2) {
+		fprintf(f, "Fault: %s address 0x%p\n",
+		        e->ExceptionInformation[0] == 0 ? "reading" : e->ExceptionInformation[0] == 1 ? "writing" : "executing",
+		        (void*)e->ExceptionInformation[1]);
 	}
-
-	fprintf(f, "CALL STACK:\n");
-	fprintf(f, "crash: 0x%p\n", e->ExceptionAddress);
+	fprintf(f, "(The address in parentheses can be given directly to addr2line -p -f -C -e mrbig.exe)\n");
 
 #ifdef _WIN64
+	fprintf(f, "Registers: rip=%p rsp=%p rbp=%p rax=%p rbx=%p rcx=%p rdx=%p\n",
+	        (void*)ctx->Rip, (void*)ctx->Rsp, (void*)ctx->Rbp, (void*)ctx->Rax, (void*)ctx->Rbx,
+	        (void*)ctx->Rcx, (void*)ctx->Rdx);
 	frame = ctx->Rbp;
 #else
+	fprintf(f, "Registers: eip=%p esp=%p ebp=%p eax=%p ebx=%p ecx=%p edx=%p\n",
+	        (void*)ctx->Eip, (void*)ctx->Esp, (void*)ctx->Ebp, (void*)ctx->Eax, (void*)ctx->Ebx,
+	        (void*)ctx->Ecx, (void*)ctx->Edx);
 	frame = ctx->Ebp;
 #endif
 
+	fprintf(f, "CALL STACK:\n");
+	crash_addr(f, "  crash: ", e->ExceptionAddress);
 	for (i = 0; i < 32; i++) {
 		fflush(f);
-		if (frame < 0x1000) {
-			fprintf(f, "frame %p looks invalid. stop.\n", (void*)frame);
+		if (frame < 0x10000 || (frame & (sizeof(DWORD_REG) - 1)) != 0 || IsBadReadPtr((void*)frame, 2 * sizeof(DWORD_REG))) {
+			fprintf(f, "  frame %p looks invalid. stop.\n", (void*)frame);
 			break;
 		}
 		prevframe = *(DWORD_REG*)frame;
 		ret = *(((DWORD_REG*)frame) + 1);
-		fprintf(f, "frame %p (called from %p) (%p, %p, %p, %p)\n", (void*)frame, (void*)ret,
-		      (void*)*(((DWORD_REG*)frame) + 2),
-		      (void*)*(((DWORD_REG*)frame) + 3),
-		      (void*)*(((DWORD_REG*)frame) + 4),
-		      (void*)*(((DWORD_REG*)frame) + 5));
+		snprintf(label, sizeof label, "  #%d called from ", i);
+		crash_addr(f, label, (void*)ret);
+		if (prevframe <= frame)
+			break;
 		frame = prevframe;
 	}
-
-	fprintf(f, "CONTEXT:\n");
-	for (i = 0; i < sizeof(CONTEXT); i += 4) {
-		fprintf(f, " %08X", *(uint32_t*)((uintptr_t)ctx + i));
-		if ((i % 32) == 28)
-			fprintf(f, "\n");
-	}
-	fprintf(f, "\n");
 	fclose(f);
 
 	return EXCEPTION_CONTINUE_SEARCH;
-};
+}
 
 struct test_run {
 	void (*fn)(void);

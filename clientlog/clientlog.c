@@ -110,7 +110,7 @@ static void clog_run_section(const char *name, const char *loopName, DWORD timeo
         clog_ArenaAppend(arena, "(Section timed out after %lu s and was skipped)", (unsigned long)(detail / 1000));
         break;
     case CLOG_TASK_CRASHED:
-        clog_ArenaAppend(arena, "(Section crashed, exception code 0x%08lX, and was skipped)", (unsigned long)detail);
+        clog_ArenaAppend(arena, "(Section crashed, exception code 0x%08lX, and was skipped)\n%s", (unsigned long)detail, clog_LastCrashInfo);
         break;
     case CLOG_TASK_STARTFAIL:
         clog_ArenaAppend(arena, "(Section could not be started, error %lu)", (unsigned long)detail);

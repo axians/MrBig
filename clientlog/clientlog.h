@@ -30,6 +30,9 @@ typedef void (*clog_TaskFn)(void *ctx);
  * detail: timeout in ms, exception code or errno depending on the result. */
 int clog_RunWithTimeout(const char *name, DWORD timeoutMs, clog_TaskFn fn, void *ctx, DWORD *detail);
 void clog_WatchdogInstall(void);
+int clog_FormatAddr(char *buf, size_t size, void *addr); // "module+0xOFF (0xVMA)", VMA is for addr2line
+const char *clog_ExceptionName(DWORD code);
+extern char clog_LastCrashInfo[640]; // fault location and backtrace of the last crashed task
 /* Optional hooks set by the host: configured default timeout in ms for clientlog
  * sections (return (DWORD)-1 if unconfigured), and an always-on error logger. */
 extern DWORD (*clog_timeout_lookup)(const char *name);
