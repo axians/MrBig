@@ -129,6 +129,7 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     SECTION("runningservices", clog_runningservices, arena);
     SECTION("eventlog", clog_eventlog, 5, arena);
     SECTION("applications", clog_applications, arena);
+    SECTION("dotnet", clog_dotnet, arena);
     SECTION("kbs", clog_kbs, arena);
     SECTION("certificates", clog_certificates, arena);
     SECTION("registry", clog_registry, cfgCachePath, arena);
