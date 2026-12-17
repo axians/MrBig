@@ -27,7 +27,8 @@ You can get a prebuilt GDB from the mingw-w64 project site.
 For example, x86_64-w64-mingw32-gdb-7.1.90.20100730 is known to work.
 
 To aid crash analysis, MrBig includes an exception handler that logs the
-exception, fault address, registers and a call stack to c:\mrbig_crash.txt
+exception, fault address, registers and a call stack to mrbig_crash.txt in the
+directory of the mrbig exe (c:\ if that cannot be determined)
 (at most 5 reports per run; informational and C++ exceptions are ignored).
 
 The crash log looks something like this:

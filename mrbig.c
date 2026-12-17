@@ -992,6 +992,7 @@ VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 	int i;
 	FILE* f;
 	char self[MAX_PATH];
+	char crash_path[MAX_PATH + 20];
 	time_t t;
 
 	/* First-chance handler: ignore informational/warning codes and C++ exceptions,
@@ -1001,7 +1002,16 @@ VectoredExceptionHandler(PEXCEPTION_POINTERS ExceptionInfo) {
 	if (InterlockedIncrement(&crash_reports) > MAX_CRASH_REPORTS)
 		return EXCEPTION_CONTINUE_SEARCH;
 
-	f = fopen("c:\\mrbig_crash.txt", "a");
+	crash_path[0] = '\0';
+	if (GetModuleFileName(NULL, self, sizeof self)) {
+		char *sep = strrchr(self, '\\');
+		if (sep) {
+			*sep = '\0';
+			snprintf(crash_path, sizeof crash_path, "%s\\mrbig_crash.txt", self);
+			*sep = '\\';
+		}
+	}
+	f = fopen(crash_path[0] ? crash_path : "c:\\mrbig_crash.txt", "a");
 	if (!f)
 		return EXCEPTION_CONTINUE_SEARCH;
 
