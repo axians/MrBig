@@ -27,6 +27,7 @@ typedef struct {
     DWORD PPID;
     CHAR *User;
     DOUBLE CPU;
+    DOUBLE CPUPct;
     LONGLONG Memory;
     DWORD NumServices;
     CHAR **Services;
@@ -264,6 +265,10 @@ processes_Table processes_AwaitSummarizeQuery(processes_State *state, clog_Arena
         result.NumRows = numItems;
         processes_TableRow *rows = clog_ArenaAlloc(a, processes_TableRow, numItems);
 
+        DWORD logicalCPUs = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        if (logicalCPUs == 0)
+            logicalCPUs = 1;
+
         DWORD pidMapCount = 0;
         processes_PidPair *pidMap = processes_BuildPidMap(&pidMapCount, a);
 
@@ -280,12 +285,18 @@ processes_Table processes_AwaitSummarizeQuery(processes_State *state, clog_Arena
 
             clog_PopDeferAll(a);
 
+            DOUBLE cpu = ((PDH_FMT_COUNTERVALUE_ITEM *)processorTimes)[i].FmtValue.doubleValue;
+            DOUBLE cpuPct = cpu / logicalCPUs;
+            if (cpuPct > 100.0)
+                cpuPct = 100.0;
+
             rows[i] = (processes_TableRow){
                 .Process = heapProcessName,
                 .PID = processID,
                 .PPID = ppid,
                 .User = user,
-                .CPU = ((PDH_FMT_COUNTERVALUE_ITEM *)processorTimes)[i].FmtValue.doubleValue,
+                .CPU = cpu,
+                .CPUPct = cpuPct,
                 .Memory = ((PDH_FMT_COUNTERVALUE_ITEM *)workingSets)[i].FmtValue.largeValue,
                 .NumServices = 0,
                 .Services = NULL,
@@ -364,8 +375,8 @@ static void processes_AttachServicesToRows(processes_Table *table, const char *s
 }
 
 void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
-    clog_ArenaAppend(a, "\n%-31s\t%6s\t%6s\t%-31s\t%7s\t%12s\t%-31s\n",
-                     "PROCESS", "PID", "PPID", "USER", "CPU", "MEMORY", "SERVICES");
+    clog_ArenaAppend(a, "\n%-31s\t%6s\t%6s\t%-31s\t%8s\t%8s\t%12s\t%-31s\n",
+                     "PROCESS", "PID", "PPID", "USER", "THREAD%", "MACHINE%", "MEMORY", "SERVICES");
 
     if (t.ErrorCode != ERROR_SUCCESS) {
         clog_ArenaAppend(a, "(Unable to query processes, error code %#0x.)", t.ErrorCode);
@@ -399,12 +410,13 @@ void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
             }
         }
 
-        clog_ArenaAppend(a, "%-31s\t%6ld\t%6lu\t%-31s\t%5.1lf %%\t%12s\t%-31s\n",
+        clog_ArenaAppend(a, "%-31s\t%6ld\t%6lu\t%-31s\t%6.1lf %%\t%6.1lf %%\t%12s\t%-31s\n",
                          t.Rows[i].Process,
                          t.Rows[i].PID,
                          (unsigned long)t.Rows[i].PPID,
                          t.Rows[i].User,
                          t.Rows[i].CPU,
+                         t.Rows[i].CPUPct,
                          memoryBuf,
                          servicesText[0] != '\0' ? servicesText : "-");
     }
