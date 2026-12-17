@@ -1,3 +1,9 @@
+2026-12-17 clientlog processes MACHINE% column
+    The process tables now have two CPU columns. THREAD% is per logical
+    processor (100% is one fully busy logical CPU, so it can exceed 100%).
+    MACHINE% is the share of the whole machine, like Task Manager: THREAD%
+    divided by the number of logical processors, capped at 100%.
+
 2026-12-10 clientlog SHA-256 certificate fingerprint
     Add Finger Print SHA256 as a 64-character hexadecimal digest of the
     public certificate. Retain the existing SHA-1 Finger Print field and
