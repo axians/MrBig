@@ -1,3 +1,7 @@
+2026-12-16 clientlog dotnet & windows_features
+    Add new clientlog sections dotnet and windows_features to report installed
+    .NET versions and Windows features.
+
 2026-12-10 clientlog SHA-256 certificate fingerprint
     Add Finger Print SHA256 as a 64-character hexadecimal digest of the
     public certificate. Retain the existing SHA-1 Finger Print field and

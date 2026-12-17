@@ -171,3 +171,18 @@ MrBig
 # HKLM\SOFTWARE\Axians\ComputerProperties\Customer
 # HKLM\SOFTWARE\Axians\ComputerProperties\CI
 # HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Domain
+
+[clientlog:windows_features]
+
+# By default, Available Windows Server features are excluded.
+# Uncomment to include Available features alongside the default or selected filters:
+#include available
+# Uncomment filters to include matching features; multiple filters are combined.
+# "available" matches the Available state. On older servers without InstallState,
+# it includes features reported as not installed.
+# "not installed" includes Available, Removed, and other non-installed states.
+# "not" inverts either filter.
+#filter available
+#filter installed
+#filter not installed
+#filter not available
