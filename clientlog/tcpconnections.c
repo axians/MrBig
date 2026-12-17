@@ -731,8 +731,8 @@ void clog_tcp_connections(clog_Arena scratch) {
 
     clog_ArenaAppend(&scratch, "\n\n[tcp_connections]");
     clog_ArenaAppend(&scratch,
-                     "\n%-15s  %-10s  %-8s  %-31s  %-40s  %-17s  %-12s  %-40s  %-17s  %-16s",
-                     "host_name", "direction", "pid", "process_name", "source_fqdn", "source_ip",
+                     "\n%-10s  %-8s  %-31s  %-40s  %-17s  %-12s  %-40s  %-17s  %-16s",
+                     "direction", "pid", "process_name", "source_fqdn", "source_ip",
                      "source_port", "target_fqdn", "target_ip", "target_port");
     for (DWORD i = 0; i < groupCount; i++) {
         const tcpconnections_Established *e = &established[i];
@@ -753,9 +753,9 @@ void clog_tcp_connections(clog_Arena scratch) {
         }
 
         clog_ArenaAppend(&scratch,
-                         "\n%-15.15s  %-10.10s  %-8lu  %-31.31s  %-40.120s  "
+                         "\n%-10.10s  %-8lu  %-31.31s  %-40.120s  "
                          "%-17.17s  %-12lu  %-40.120s  %-17.17s  %-16lu",
-                         hostName, tcpconnections_DirectionLabel(e->Direction), e->Pid,
+                         tcpconnections_DirectionLabel(e->Direction), e->Pid,
                          e->ProcessName, sourceFqdn, sourceIp, sourcePort, targetFqdn, targetIp,
                          targetPort);
     }
