@@ -410,7 +410,7 @@ void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
             }
         }
 
-        clog_ArenaAppend(a, "%-31s\t%6ld\t%6lu\t%-31s\t%5.1lf %%\t%5.1lf %%\t%12s\t%-31s\n",
+        clog_ArenaAppend(a, "%-31s\t%6ld\t%6lu\t%-31s\t%6.1lf %%\t%6.1lf %%\t%12s\t%-31s\n",
                          t.Rows[i].Process,
                          t.Rows[i].PID,
                          (unsigned long)t.Rows[i].PPID,
