@@ -95,11 +95,11 @@ static BOOL dotnet_IIS(clog_Arena *a) {
                                RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
                                NULL, &major, &size);
     if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
-        clog_ArenaAppend(a,"IIS not installed\n");
+        clog_ArenaAppend(a,"(IIS not installed)\n");
         return FALSE;
     }
     if (status != ERROR_SUCCESS) {
-        clog_ArenaAppend(a, "Error: cannot read IIS version (%ld)\n", status);
+        clog_ArenaAppend(a, "(Error: cannot read IIS version %ld)\n", status);
         return FALSE;
     }
 
@@ -108,7 +108,7 @@ static BOOL dotnet_IIS(clog_Arena *a) {
                           RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
                           NULL, &minor, &size);
     if (status != ERROR_SUCCESS) {
-        clog_ArenaAppend(a, "Error: cannot read IIS version (%ld)\n", status);
+        clog_ArenaAppend(a, "(Error: cannot read IIS version %ld)\n", status);
         return FALSE;
     }
     clog_ArenaAppend(a, "Product\tVersion\nIIS\t%lu.%lu\n\n",
@@ -125,11 +125,11 @@ static void dotnet_IISModules(clog_Arena *a) {
     clog_ArenaAppend(a, "[dotnet_iis_modules]\n");
     UINT len = GetWindowsDirectoryA(windows, sizeof(windows));
     if (!len || len >= sizeof(windows)) {
-        clog_ArenaAppend(a, "IIS modules error: cannot locate Windows directory\n");
+        clog_ArenaAppend(a, "(IIS modules error: cannot locate Windows directory)\n");
         return;
     }
     if (!IsWow64Process(GetCurrentProcess(), &wow64)) {
-        clog_ArenaAppend(a, "IIS modules error: cannot determine process architecture\n");
+        clog_ArenaAppend(a, "(IIS modules error: cannot determine process architecture)\n");
         return;
     }
     int n = snprintf(command, sizeof(command),
@@ -137,7 +137,7 @@ static void dotnet_IISModules(clog_Arena *a) {
                      "-NoProfile -NonInteractive -Command \"%s\"",
                      windows, wow64 ? "Sysnative" : "System32", script);
     if (n < 0 || (size_t)n >= sizeof(command)) {
-        clog_ArenaAppend(a, "IIS modules error: command too long\n");
+        clog_ArenaAppend(a, "(IIS modules error: command too long)\n");
         return;
     }
     clog_ArenaAppend(a, "Type\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
@@ -151,14 +151,14 @@ static void dotnet_Versions(clog_Arena *a, const char *root, const char *arch,
     WIN32_FIND_DATAA entry;
     int n = snprintf(pattern, sizeof(pattern), "%s\\%s\\*", root, directory);
     if (n < 0 || (size_t)n >= sizeof(pattern)) {
-        clog_ArenaAppend(a, "Error: .NET version path too long (%s)\n", arch);
+        clog_ArenaAppend(a, "(Error: .NET version path too long %s)\n", arch);
         return;
     }
     HANDLE search = FindFirstFileA(pattern, &entry);
     if (search == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
-            clog_ArenaAppend(a, "Error: cannot enumerate %s (%lu)\n",
+            clog_ArenaAppend(a, "(Error: cannot enumerate %s (%lu))\n",
                              pattern, (unsigned long)error);
         return;
     }
@@ -173,7 +173,7 @@ static void dotnet_Versions(clog_Arena *a, const char *root, const char *arch,
     } while (FindNextFileA(search, &entry));
     DWORD error = GetLastError();
     if (error != ERROR_NO_MORE_FILES)
-        clog_ArenaAppend(a, "Error: cannot enumerate %s (%lu)\n",
+        clog_ArenaAppend(a, "(Error: cannot enumerate %s (%lu))\n",
                          pattern, (unsigned long)error);
     clog_PopDefer(a);
 }
@@ -216,7 +216,7 @@ static void dotnet_Architecture(clog_Arena *a, const char *arch,
         int n = snprintf(root, sizeof(root), "%s\\dotnet%s", base,
                          x64_on_arm64 ? "\\x64" : "");
         if (n < 0 || (size_t)n >= sizeof(root)) {
-            clog_ArenaAppend(a, "Error: .NET installation path too long (%s)\n", arch);
+            clog_ArenaAppend(a, "(Error: .NET installation path too long %s)\n", arch);
             return;
         }
     }
@@ -249,13 +249,15 @@ void clog_dotnet(clog_Arena scratch) {
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 
-    if (dotnet_IIS(&scratch))
+    if (dotnet_IIS(&scratch)) {
+
         dotnet_IISModules(&scratch);
         clog_utils_TrimTrailingNewlines(&scratch, NULL);
         clog_ArenaAppend(&scratch, "\n");
+    } 
     else
         clog_ArenaAppend(&scratch, "[dotnet_iis_modules]\n"
-                                   "IIS modules not listed: IIS 7 or later is not installed\n");
+                                   "(IIS modules not listed: IIS 7 or later is not installed)\n");
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 }
