@@ -231,6 +231,7 @@ static void watchdog_AbortHandler(int sig) {
     watchdog_Task *task = watchdog_tls == TLS_OUT_OF_INDEXES ? NULL : (watchdog_Task *)TlsGetValue(watchdog_tls);
 
     if (task != NULL) {
+        signal(sig, watchdog_AbortHandler);
         task->ExceptionCode = (DWORD)sig;
         watchdog_Describe(task, (DWORD)sig, NULL, NULL);
         watchdog_WorkerDone(task);
