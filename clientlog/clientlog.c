@@ -171,7 +171,7 @@ static void clog_processes_Run(clog_Arena *arena) {
     X(ipconfig, "clog_ipconfig", clog_ipconfig(arena)) \
     X(winroute, "clog_winroute", clog_winroute(arena)) \
     X(winports, "clog_winports", clog_winports(arena)) \
-    X(tcp_connections, "clog_tcp_connections", clog_tcp_connections(arena)) \
+    X(tcp_connections, "clog_tcp_connections", clog_tcp_connections(clog_cfgCachePath, arena)) \
     X(processes, "clog_processes", clog_processes_Run(parena)) \
     X(runningservices, "clog_runningservices", clog_runningservices(arena)) \
     X(eventlog, "clog_eventlog", clog_eventlog(5, arena)) \
