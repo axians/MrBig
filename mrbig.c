@@ -1063,9 +1063,13 @@ struct test_run {
 	void (*fn)(void);
 };
 
+/* The worker may be abandoned after a timeout, so it owns (and frees) its context. */
 static void test_trampoline(void *p)
 {
-	((struct test_run *)p)->fn();
+	void (*fn)(void) = ((struct test_run *)p)->fn;
+
+	free(p);
+	fn();
 }
 
 static void ext_tests_thunk(void)
@@ -1080,7 +1084,7 @@ static void ext_tests_thunk(void)
  */
 static void run_test(char *name, char *cfg_section, char *status_name, void (*fn)(void), unsigned long default_timeout_s)
 {
-	struct test_run run = { fn };
+	struct test_run *run = malloc(sizeof *run);
 	DWORD timeout_ms = lookup_timeout_ms(cfg_section);
 	DWORD t0 = GetTickCount();
 	DWORD detail = 0;
@@ -1089,7 +1093,10 @@ static void run_test(char *name, char *cfg_section, char *status_name, void (*fn
 
 	if (timeout_ms == CLOG_TIMEOUT_UNSET) timeout_ms = default_timeout_s * 1000;
 
-	result = clog_RunWithTimeout(name, timeout_ms, test_trampoline, &run, &detail);
+	if (run == NULL) return;
+	run->fn = fn;
+	result = clog_RunWithTimeout(name, timeout_ms, test_trampoline, run, &detail);
+	if (result == CLOG_TASK_STARTFAIL) free(run);
 	clog_looptime_record(name, GetTickCount() - t0);
 	if (result == CLOG_TASK_OK) return;
 

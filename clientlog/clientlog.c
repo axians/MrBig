@@ -56,52 +56,66 @@ static DWORD clog_section_timeout_ms(const clog_SectionConfig *cfg, const char *
 }
 
 typedef struct {
-    clog_Arena *Arena;
+    clog_ArenaState *Private; // scratch arena owned by the worker; leaked if the worker is abandoned
     clog_TaskFn Fn;
-    int Overflowed;
+    volatile int Overflowed;
 } clog_SectionRun;
 
 // Runs on the worker thread. A full arena longjmps, so the jump target must live on this thread.
 static void clog_section_trampoline(void *p) {
     clog_SectionRun *run = (clog_SectionRun *)p;
-    clog_ArenaState *state = (clog_ArenaState *)run->Arena->State;
 
-    if (setjmp(state->MemoryErrorHandler)) {
+    if (setjmp(run->Private->MemoryErrorHandler)) {
         run->Overflowed = 1;
         return;
     }
-    run->Fn(run->Arena);
+    run->Fn(&run->Private->Memory);
 }
 
 // Runs a section so that a hang, crash or buffer overflow in it only costs that section.
+// The section writes to a private arena: a hung worker is abandoned, not killed, so it
+// must never touch memory the caller goes on to use. Output is copied over on success.
 static void clog_run_section(const char *name, const char *loopName, DWORD timeoutMs,
                              clog_TaskFn fn, clog_Arena *arena) {
     clog_ArenaState *state = (clog_ArenaState *)arena->State;
-    clog_SectionRun run = {arena, fn, 0};
-    jmp_buf savedJmp;
-    BYTE *savedStart = state->CurrentStart;
-    BYTE *savedEnd = arena->End;
-    DWORD savedHandles = state->NumHandles;
+    clog_SectionRun *run = calloc(1, sizeof(*run));
     DWORD detail = 0;
     DWORD t0 = GetTickCount();
-    int result;
+    int result = CLOG_TASK_STARTFAIL;
 
     if (clog_mrlog) clog_mrlog("\nClientlog running %s", name);
 
-    memcpy(&savedJmp, &state->MemoryErrorHandler, sizeof(jmp_buf));
-    result = clog_RunWithTimeout(name, timeoutMs, clog_section_trampoline, &run, &detail);
-    memcpy(&state->MemoryErrorHandler, &savedJmp, sizeof(jmp_buf));
+    if (run != NULL) {
+        run->Private = clog_ArenaMake((size_t)(arena->End - state->CurrentStart));
+        run->Fn = fn;
+        if (run->Private->Start != NULL)
+            result = clog_RunWithTimeout(name, timeoutMs, clog_section_trampoline, run, &detail);
+        else
+            detail = ERROR_NOT_ENOUGH_MEMORY;
+    } else {
+        detail = ERROR_NOT_ENOUGH_MEMORY;
+    }
 
     clog_looptime_record(loopName, GetTickCount() - t0);
 
-    if (result == CLOG_TASK_OK && !run.Overflowed)
-        return;
+    if (result != CLOG_TASK_TIMEOUT && run != NULL) {
+        // The worker is finished, so its arena can be read and released.
+        clog_ArenaState *priv = run->Private;
+        size_t len = (size_t)(priv->CurrentStart - priv->Start);
+        int ok = result == CLOG_TASK_OK && !run->Overflowed;
 
-    // Drop whatever the section half-wrote, release what it left open, and report instead.
-    state->CurrentStart = savedStart;
-    arena->End = savedEnd;
-    while (state->NumHandles > savedHandles)
-        clog_PopDefer(arena);
+        if (ok) {
+            memcpy(state->CurrentStart, priv->Start, len);
+            state->CurrentStart += len;
+        } else {
+            result = result == CLOG_TASK_OK ? -1 : result;
+        }
+        clog_PopDeferAll(&priv->Memory);
+        clog_ArenaFreeAll(priv);
+        free(run);
+        if (ok)
+            return;
+    }
 
     if (clog_errlog) clog_errlog("clientlog section %s failed (result %d)", name, result);
     clog_ArenaAppend(arena, "[%s]\n", name);

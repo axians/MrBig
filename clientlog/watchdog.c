@@ -6,12 +6,16 @@
 /*
  * Runs a function on a worker thread so that a hang or a crash in it cannot take
  * down the main loop.
- *  - Timeout: the worker is terminated and the caller carries on.
+ *  - Timeout: the worker is abandoned (never terminated, since killing a thread that
+ *             holds a CRT heap/FILE lock would deadlock everything else) and the caller
+ *             carries on. The task is heap-owned and shared, so the worker never touches
+ *             freed memory; whoever finishes last frees it. Callers must likewise give
+ *             the worker context that outlives the call.
  *  - Crash:   an unhandled exception (or abort) in a worker ends only that thread.
  */
 
 #define WATCHDOG_STACK_SIZE (4 * 1024 * 1024)
-#define WATCHDOG_EXIT_TIMEOUT 0xDEAD0001
+#define WATCHDOG_MAX_ABANDONED 8
 #define WATCHDOG_EXIT_CRASH 0xDEAD0002
 
 DWORD (*clog_timeout_lookup)(const char *name) = NULL;
@@ -24,12 +28,27 @@ typedef struct {
     clog_TaskFn Fn;
     void *Ctx;
     volatile DWORD ExceptionCode;
+    volatile LONG Refs; // caller + worker
+    volatile LONG Abandoned;
     char Info[640];
 } watchdog_Task;
 
 static DWORD watchdog_tls = TLS_OUT_OF_INDEXES;
 static LPTOP_LEVEL_EXCEPTION_FILTER watchdog_prevFilter = NULL;
 static volatile LONG watchdog_installed = 0;
+static volatile LONG watchdog_abandoned = 0; // timed-out workers still running
+
+static void watchdog_Release(watchdog_Task *task) {
+    if (InterlockedDecrement(&task->Refs) == 0)
+        free(task);
+}
+
+// Called by the worker as its last act, however it ends.
+static void watchdog_WorkerDone(watchdog_Task *task) {
+    if (task->Abandoned)
+        InterlockedDecrement(&watchdog_abandoned);
+    watchdog_Release(task);
+}
 
 const char *clog_ExceptionName(DWORD code) {
     switch (code) {
@@ -203,6 +222,7 @@ static LONG WINAPI watchdog_UnhandledFilter(EXCEPTION_POINTERS *ep) {
 
     task->ExceptionCode = ep->ExceptionRecord->ExceptionCode;
     watchdog_Describe(task, task->ExceptionCode, ep->ExceptionRecord, ep->ContextRecord);
+    watchdog_WorkerDone(task);
     _endthreadex(WATCHDOG_EXIT_CRASH);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -213,6 +233,7 @@ static void watchdog_AbortHandler(int sig) {
     if (task != NULL) {
         task->ExceptionCode = (DWORD)sig;
         watchdog_Describe(task, (DWORD)sig, NULL, NULL);
+        watchdog_WorkerDone(task);
         _endthreadex(WATCHDOG_EXIT_CRASH);
     }
     signal(sig, SIG_DFL);
@@ -234,11 +255,12 @@ static unsigned __stdcall watchdog_ThreadMain(void *p) {
     if (watchdog_tls != TLS_OUT_OF_INDEXES)
         TlsSetValue(watchdog_tls, task);
     task->Fn(task->Ctx);
+    watchdog_WorkerDone(task);
     return 0;
 }
 
 int clog_RunWithTimeout(const char *name, DWORD timeoutMs, clog_TaskFn fn, void *ctx, DWORD *detail) {
-    watchdog_Task task = {fn, ctx, 0};
+    watchdog_Task *task;
     HANDLE thread;
     DWORD wait, exitCode = 0;
     int result;
@@ -248,12 +270,31 @@ int clog_RunWithTimeout(const char *name, DWORD timeoutMs, clog_TaskFn fn, void 
 
     clog_WatchdogInstall();
 
-    thread = (HANDLE)_beginthreadex(NULL, WATCHDOG_STACK_SIZE, watchdog_ThreadMain, &task, 0, NULL);
+    if (watchdog_abandoned >= WATCHDOG_MAX_ABANDONED) {
+        if (clog_errlog)
+            clog_errlog("watchdog: not starting %s, %ld timed-out workers are still running", name, (long)watchdog_abandoned);
+        if (detail)
+            *detail = ERROR_TOO_MANY_TCBS;
+        return CLOG_TASK_STARTFAIL;
+    }
+
+    task = calloc(1, sizeof(*task));
+    if (task == NULL) {
+        if (detail)
+            *detail = ERROR_NOT_ENOUGH_MEMORY;
+        return CLOG_TASK_STARTFAIL;
+    }
+    task->Fn = fn;
+    task->Ctx = ctx;
+    task->Refs = 2;
+
+    thread = (HANDLE)_beginthreadex(NULL, WATCHDOG_STACK_SIZE, watchdog_ThreadMain, task, 0, NULL);
     if (thread == NULL) {
         if (clog_errlog)
             clog_errlog("watchdog: could not start thread for %s (errno %d)", name, errno);
         if (detail)
             *detail = (DWORD)errno;
+        free(task);
         return CLOG_TASK_STARTFAIL;
     }
 
@@ -263,25 +304,27 @@ int clog_RunWithTimeout(const char *name, DWORD timeoutMs, clog_TaskFn fn, void 
         if (exitCode == WATCHDOG_EXIT_CRASH) {
             result = CLOG_TASK_CRASHED;
             if (detail)
-                *detail = task.ExceptionCode;
+                *detail = task->ExceptionCode;
             if (clog_errlog)
-                clog_errlog("watchdog: %s crashed (exception 0x%08lX), skipping it: %s", name, (unsigned long)task.ExceptionCode, task.Info);
-            strncpy(clog_LastCrashInfo, task.Info, sizeof(clog_LastCrashInfo) - 1);
+                clog_errlog("watchdog: %s crashed (exception 0x%08lX), skipping it: %s", name, (unsigned long)task->ExceptionCode, task->Info);
+            strncpy(clog_LastCrashInfo, task->Info, sizeof(clog_LastCrashInfo) - 1);
             clog_LastCrashInfo[sizeof(clog_LastCrashInfo) - 1] = '\0';
         } else {
             result = CLOG_TASK_OK;
         }
     } else {
-        // WAIT_TIMEOUT (or a failed wait): never block on the worker again, just stop it.
-        TerminateThread(thread, WATCHDOG_EXIT_TIMEOUT);
-        WaitForSingleObject(thread, 1000);
+        // Leave the worker running; it owns the task (and the caller's ctx) until it ends.
+        // Flag first: the worker may finish right now, and its decrement may land before ours.
+        InterlockedExchange(&task->Abandoned, 1);
+        InterlockedIncrement(&watchdog_abandoned);
         result = CLOG_TASK_TIMEOUT;
         if (detail)
             *detail = timeoutMs;
         if (clog_errlog)
-            clog_errlog("watchdog: %s did not finish within %lu ms, terminated it", name, (unsigned long)timeoutMs);
+            clog_errlog("watchdog: %s did not finish within %lu ms, abandoned it", name, (unsigned long)timeoutMs);
     }
 
     CloseHandle(thread);
+    watchdog_Release(task);
     return result;
 }
