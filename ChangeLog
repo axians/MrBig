@@ -11,6 +11,12 @@
     mrbig exe instead of c:\mrbig_crash.txt. It falls back to c:\ only if the
     exe path cannot be determined.
 
+2026-12-16 build: msvcrt only
+    Fail the link of
+    mrbig.exe/mrbig64.exe if it imports the UCRT, which is missing on
+    Windows 2008 R2. The check only runs when REQUIRE_MSVCRT=1, which CI
+    sets; local builds are unaffected.
+
 2026-12-14 per-test timeouts and crash containment
     Each status test (cpu, disk, memory, msgs, ntp_skew, procs, svcs, wmi,
     ext_tests) and each clientlog section now runs on its own worker thread.
@@ -21,12 +27,6 @@
     section ([wmi], [ext], [disk], [clientlog:eventlog], ...) in mrbig.cfg or
     minicfg config, or at the top level for all (0 = no limit).
     Default 60 s (300 s for ext).
-
-2026-12-16 build: msvcrt only
-    Fail the link of
-    mrbig.exe/mrbig64.exe if it imports the UCRT, which is missing on
-    Windows 2008 R2. The check only runs when REQUIRE_MSVCRT=1, which CI
-    sets; local builds are unaffected.
 
 2026-12-10 clientlog SHA-256 certificate fingerprint
     Add Finger Print SHA256 as a 64-character hexadecimal digest of the
