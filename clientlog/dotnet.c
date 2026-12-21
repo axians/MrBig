@@ -116,13 +116,18 @@ static BOOL dotnet_IIS(clog_Arena *a) {
     return major >= 7;
 }
 
-static void dotnet_IISModules(clog_Arena *a) {
+static void dotnet_IISModules(clog_Arena *a, BOOL supported) {
     static const char script[] =
 #include <iis_modules_script.h>
         ;
     char windows[MAX_PATH], command[4096];
     BOOL wow64 = FALSE;
-    clog_ArenaAppend(a, "[dotnet_iis_modules]\n");
+    clog_ArenaAppend(a, "[dotnet_iis_modules]\n"
+                        "Type\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
+    if (!supported) {
+        clog_ArenaAppend(a, "(IIS modules not listed: IIS 7 or later is not installed)\n");
+        return;
+    }
     UINT len = GetWindowsDirectoryA(windows, sizeof(windows));
     if (!len || len >= sizeof(windows)) {
         clog_ArenaAppend(a, "(IIS modules error: cannot locate Windows directory)\n");
@@ -140,7 +145,6 @@ static void dotnet_IISModules(clog_Arena *a) {
         clog_ArenaAppend(a, "(IIS modules error: command too long)\n");
         return;
     }
-    clog_ArenaAppend(a, "Type\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
     clog_utils_RunCmdSynchronouslyWithTimeout(command, *a, 15000);
     clog_ArenaAppend(a, "\n");
 }
@@ -249,13 +253,13 @@ void clog_dotnet(clog_Arena scratch) {
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n\n");
 
-    if (dotnet_IIS(&scratch))
-        dotnet_IISModules(&scratch);
-    else
-        clog_ArenaAppend(&scratch, "[dotnet_iis_modules]\n"
-                                   "(IIS modules not listed: IIS 7 or later is not installed)\n");
+    BOOL iisModules = dotnet_IIS(&scratch);
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n\n");
+
+    dotnet_IISModules(&scratch, iisModules);
+    clog_utils_TrimTrailingNewlines(&scratch, NULL);
+    clog_ArenaAppend(&scratch, "\n");
 }
 
 #ifdef STANDALONE
