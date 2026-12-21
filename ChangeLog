@@ -11,6 +11,10 @@
     mrbig exe instead of c:\mrbig_crash.txt. It falls back to c:\ only if the
     exe path cannot be determined.
 
+2026-12-16 clientlog dotnet & windows_features
+    Add new clientlog sections dotnet and windows_features to report installed
+    .NET versions and Windows features.
+
 2026-12-16 build: msvcrt only
     Fail the link of
     mrbig.exe/mrbig64.exe if it imports the UCRT, which is missing on
