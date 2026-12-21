@@ -1,84 +1,103 @@
+#include "arena.h"
 #include "clientlog.h"
 
 #define NDP_KEY "SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\"
 
-static const char *dotnet_FrameworkRelease(DWORD release) {
-    if (release >= 533320) return "4.8.1 or later";
-    if (release >= 528040) return "4.8";
-    if (release >= 461808) return "4.7.2";
-    if (release >= 461308) return "4.7.1";
-    if (release >= 460798) return "4.7";
-    if (release >= 394802) return "4.6.2";
-    if (release >= 394254) return "4.6.1";
-    if (release >= 393295) return "4.6";
-    if (release >= 379893) return "4.5.2";
-    if (release >= 378675) return "4.5.1";
-    if (release >= 378389) return "4.5";
-    return NULL;
+static BOOL dotnet_FrameworkInstalled(const char *path) {
+    static const char *const names[] = {"Install", "InstallSuccess"};
+    for (size_t i = 0; i < lengthof(names); i++) {
+        DWORD installed, size = sizeof(installed);
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, path, names[i],
+                         RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6432KEY, NULL,
+                         &installed, &size) == ERROR_SUCCESS)
+            return installed == 1;
+    }
+    return FALSE;
+}
+
+static void dotnet_FrameworkEntry(clog_Arena *a, const char *path, const char *versionPath,
+                                  const char *label, int *found) {
+    DWORD size, release;
+    char version[128], releaseText[16] = "-";
+    if (!dotnet_FrameworkInstalled(path)) return;
+
+    size = sizeof(version);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, versionPath, "Version",
+                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL,
+                     version, &size) != ERROR_SUCCESS)
+        version[0] = '\0';
+
+    size = sizeof(release);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, path, "Release",
+                     RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6432KEY, NULL,
+                     &release, &size) == ERROR_SUCCESS)
+        snprintf(releaseText, sizeof(releaseText), "%lu", (unsigned long)release);
+
+    clog_ArenaAppend(a, "%s\t%s\t%s\n", label, version[0] ? version : "-", releaseText);
+    *found = 1;
+}
+
+/* Walks NDP\vX and NDP\vX\<Client|Full>; numeric subkeys are language packs and are skipped. */
+static void dotnet_FrameworkScan(clog_Arena *a, const char *parent, const char *parentLabel,
+                                 int *found) {
+    char path[256];
+    HKEY key;
+    int n = snprintf(path, sizeof(path), "%s%s", NDP_KEY, parent);
+    if (n < 0 || (size_t)n >= sizeof(path)) return;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_32KEY,
+                      &key) != ERROR_SUCCESS)
+        return;
+
+    char name[128];
+    for (DWORD i = 0; ; i++) {
+        DWORD size = sizeof(name);
+        if (RegEnumKeyExA(key, i, name, &size, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        if (!parent[0] && name[0] != 'v') continue;
+
+        char childPath[256], childLabel[256];
+        n = snprintf(childPath, sizeof(childPath), "%s%s%s%s", NDP_KEY, parent,
+                     parent[0] ? "\\" : "", name);
+        if (n < 0 || (size_t)n >= sizeof(childPath)) continue;
+
+        if (!parent[0]) {
+            snprintf(childLabel, sizeof(childLabel), "%s", name + 1);
+            dotnet_FrameworkEntry(a, childPath, childPath, childLabel, found);
+            dotnet_FrameworkScan(a, name, childLabel, found);
+        } else if (name[0] < '0' || name[0] > '9') {
+            snprintf(childLabel, sizeof(childLabel), "%s %s", parentLabel, name);
+            dotnet_FrameworkEntry(a, childPath, childPath, childLabel, found);
+        }
+    }
+    RegCloseKey(key);
 }
 
 static void dotnet_Framework(clog_Arena *a, int *found) {
-    static const struct {
-        const char *key, *install, *label;
-    } versions[] = {
-        {NDP_KEY "v1.1.4322", "Install", "1.1"},
-        {NDP_KEY "v2.0.50727", "Install", "2.0"},
-        {NDP_KEY "v3.0\\Setup", "InstallSuccess", "3.0"},
-        {NDP_KEY "v3.5", "Install", "3.5"},
-        {NDP_KEY "v4\\Client", "Install", "4 Client"},
-        {NDP_KEY "v4\\Full", "Install", "4 Full"}
-    };
-    DWORD size, installed, release;
-    char version[128], install10[16];
+    DWORD size;
+    char install10[16];
 
     size = sizeof(install10);
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\.NETFramework\\Policy\\v1.0",
                      "3705", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL,
                      install10, &size) == ERROR_SUCCESS && strcmp(install10, "1") == 0) {
-        clog_ArenaAppend(a, ".NET Framework\t1.0\n");
+        clog_ArenaAppend(a, "1.0\t-\t-\n");
         *found = 1;
     }
 
-    for (size_t i = 0; i < lengthof(versions); i++) {
-        size = sizeof(installed);
-        if (RegGetValueA(HKEY_LOCAL_MACHINE, versions[i].key, versions[i].install,
-                         RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6432KEY, NULL,
-                         &installed, &size) != ERROR_SUCCESS || installed != 1)
-            continue;
-
-        size = sizeof(version);
-        const char *versionKey = strcmp(versions[i].label, "3.0") == 0
-                                     ? NDP_KEY "v3.0" : versions[i].key;
-        if (RegGetValueA(HKEY_LOCAL_MACHINE, versionKey, "Version",
-                         RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL,
-                         version, &size) != ERROR_SUCCESS)
-            version[0] = '\0';
-
-        size = sizeof(release);
-        if (strcmp(versions[i].label, "4 Full") == 0 &&
-            RegGetValueA(HKEY_LOCAL_MACHINE, versions[i].key, "Release",
-                         RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6432KEY, NULL,
-                         &release, &size) == ERROR_SUCCESS) {
-            const char *product = dotnet_FrameworkRelease(release);
-            clog_ArenaAppend(a, ".NET Framework\t%s\t%s\tRelease %lu\n",
-                             product ? product : "unknown", version[0] ? version : "-",
-                             (unsigned long)release);
-        } else {
-            clog_ArenaAppend(a, ".NET Framework\t%s\t%s\n", versions[i].label,
-                             version[0] ? version : "-");
-        }
-        *found = 1;
-    }
+    dotnet_FrameworkScan(a, "", "", found);
 }
 
 static BOOL dotnet_IIS(clog_Arena *a) {
     const char *key = "SOFTWARE\\Microsoft\\InetStp";
+    clog_ArenaAppend(a, "[dotnet_iis]\n");
     DWORD major, minor, size = sizeof(major);
     LONG status = RegGetValueA(HKEY_LOCAL_MACHINE, key, "MajorVersion",
                                RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
                                NULL, &major, &size);
-    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
+        clog_ArenaAppend(a,"IIS not installed\n");
         return FALSE;
+    }
     if (status != ERROR_SUCCESS) {
         clog_ArenaAppend(a, "Error: cannot read IIS version (%ld)\n", status);
         return FALSE;
@@ -92,7 +111,7 @@ static BOOL dotnet_IIS(clog_Arena *a) {
         clog_ArenaAppend(a, "Error: cannot read IIS version (%ld)\n", status);
         return FALSE;
     }
-    clog_ArenaAppend(a, "Product\tVersion\nIIS\t%lu.%lu\n",
+    clog_ArenaAppend(a, "Product\tVersion\nIIS\t%lu.%lu\n\n",
                      (unsigned long)major, (unsigned long)minor);
     return major >= 7;
 }
@@ -103,6 +122,7 @@ static void dotnet_IISModules(clog_Arena *a) {
         ;
     char windows[MAX_PATH], command[4096];
     BOOL wow64 = FALSE;
+    clog_ArenaAppend(a, "[dotnet_iis_modules]\n");
     UINT len = GetWindowsDirectoryA(windows, sizeof(windows));
     if (!len || len >= sizeof(windows)) {
         clog_ArenaAppend(a, "IIS modules error: cannot locate Windows directory\n");
@@ -120,7 +140,7 @@ static void dotnet_IISModules(clog_Arena *a) {
         clog_ArenaAppend(a, "IIS modules error: command too long\n");
         return;
     }
-    clog_ArenaAppend(a, "IIS modules:\nType\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
+    clog_ArenaAppend(a, "Type\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
     clog_utils_RunCmdSynchronouslyWithTimeout(command, *a, 15000);
     clog_ArenaAppend(a, "\n");
 }
@@ -206,11 +226,13 @@ static void dotnet_Architecture(clog_Arena *a, const char *arch,
 void clog_dotnet(clog_Arena scratch) {
     SYSTEM_INFO system;
     int found = 0;
-    clog_ArenaAppend(&scratch, "[dotnet]\n");
-    clog_ArenaAppend(&scratch, ".NET Framework:\nProduct\tVersion\tBuild\tRelease\n");
+    clog_ArenaAppend(&scratch, "[dotnet_framework]\nFramework\tVersion\tRelease\n");
     dotnet_Framework(&scratch, &found);
+    if (!found) clog_ArenaAppend(&scratch, "(No .NET Framework found)\n");
+    clog_ArenaAppend(&scratch, "\n");
 
-    clog_ArenaAppend(&scratch, ".NET runtimes and SDKs:\nProduct\tVersion\tArchitecture\tPath\n");
+    found = 0;
+    clog_ArenaAppend(&scratch, "[dotnet_runtime]\nProduct\tVersion\tArchitecture\tPath\n");
     GetNativeSystemInfo(&system);
     if (system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) {
         dotnet_Architecture(&scratch, "x86", "ProgramFiles", 0, &found);
@@ -223,8 +245,14 @@ void clog_dotnet(clog_Arena scratch) {
             dotnet_Architecture(&scratch, "x64", "ProgramW6432", 0, &found);
         }
     }
-    if (!found) clog_ArenaAppend(&scratch, "(No .NET versions found)\n");
-    if (dotnet_IIS(&scratch)) dotnet_IISModules(&scratch);
+    if (!found) clog_ArenaAppend(&scratch, "(No .NET runtimes or SDKs found)\n");
+    clog_ArenaAppend(&scratch, "\n");
+
+    if (dotnet_IIS(&scratch))
+        dotnet_IISModules(&scratch);
+    else
+        clog_ArenaAppend(&scratch, "[dotnet_iis_modules]\n"
+                                   "IIS modules not listed: IIS 7 or later is not installed\n");
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 }
