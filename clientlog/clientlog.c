@@ -226,6 +226,7 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
         clog_run_section(#name, loop, clog_section_timeout_ms(&cfg_, #name),        \
                          clog_thunk_##name, &arena);                                \
     } while (0);
+
     // The CPU sample window must not overlap other collection, or MrBig would
     // measure its own work as high CPU usage; processes sits between its neighbours
     // in this list so the window is spent idle instead.
