@@ -15,7 +15,7 @@ else
 endif
 
 ODIR = .
-_OBJ = applications.o bios.o certificates.o clientversion.o clock.o cpuinfo.o date.o domain.o dotnet.o diskinfo.o eventlog.o ipconfig.o kbs.o looptimes.o osversion.o processes.o reboots.o registry.o runningservices.o startargs.o tcpconnections.o who.o windows_features.o winmemory.o winports.o winroute.o winuptime.o
+_OBJ = applications.o bios.o certificates.o clientversion.o clock.o cpuinfo.o date.o domain.o dotnet.o diskinfo.o eventlog.o ipconfig.o kbs.o looptimes.o osversion.o processes.o reboots.o registry.o runningservices.o startargs.o tcpconnections.o who.o windows_features.o winmemory.o winports.o winroute.o winuptime.o watchdog.o
 OBJ = $(patsubst %,$(ODIR)/%,$(_OBJ))
 
 exe: x86.exe x64.exe

@@ -197,14 +197,15 @@ static void clog_processes_Run(clog_Arena *arena) {
     X(runningservices, "clog_runningservices", clog_runningservices(arena)) \
     X(eventlog, "clog_eventlog", clog_eventlog(5, arena)) \
     X(applications, "clog_applications", clog_applications(arena)) \
+    X(dotnet, "clog_dotnet", clog_dotnet(arena)) \
+    X(windows_features, "clog_windows_features", clog_windows_features(clog_cfgCachePath, arena)) \
     X(kbs, "clog_kbs", clog_kbs(arena)) \
     X(certificates, "clog_certificates", clog_certificates(arena)) \
     X(registry, "clog_registry", clog_registry(clog_cfgCachePath, arena)) \
     X(reboots, "clog_reboots", clog_reboots(5, arena)) \
     X(looptimes, "clog_looptimes", clog_looptimes(arena)) \
     X(clientversion, "clog_clientversion", clog_clientversion(arena)) \
-    X(clock, "clog_clock", clog_clock(arena)) \
-    X(arena, "clog_arena", clog_arena_usage(arena)
+    X(clock, "clog_clock", clog_clock(arena))
 
 #define CLOG_DEFINE_THUNK(name, loop, call)  \
     static void clog_thunk_##name(void *p) {   \
@@ -264,29 +265,16 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     } while (0);
 
     // The CPU sample window must not overlap other collection, or MrBig would
-    // measure its own work as high CPU usage. The window is spent idle instead.
-    if (clog_section_enabled("processes")) {
-        LOG_DEBUG("Clientlog start processes query");
-        processes_Handle hProcesses = clog_processes_StartQuery(&arena);
-        if (!first) clog_ArenaAppend(&arena, "\n");
-        first = 0;
-        RUN(clog_processes_EndAppendQuery, hProcesses, &arena);
-    }
+    // measure its own work as high CPU usage; processes sits between its neighbours
+    // in this list so the window is spent idle instead.
+    CLOG_SECTIONS(CLOG_RUN_SECTION)
+#undef CLOG_RUN_SECTION
 
-    SECTION("runningservices", clog_runningservices, arena);
-    SECTION("eventlog", clog_eventlog, 5, arena);
-    SECTION("applications", clog_applications, arena);
-    SECTION("dotnet", clog_dotnet, arena);
-    SECTION("windows_features", clog_windows_features, cfgCachePath, arena);
-    SECTION("kbs", clog_kbs, arena);
-    SECTION("certificates", clog_certificates, arena);
-    SECTION("registry", clog_registry, cfgCachePath, arena);
-    SECTION("reboots", clog_reboots, 5, arena);
-    SECTION("looptimes", clog_looptimes, arena);
-    SECTION("clientversion", clog_clientversion, arena);
-    SECTION("clock", clog_clock, arena);
-    SECTION("arena", clog_arena_usage, arena);
-#undef SECTION
+    // Reports on the real arena, so it runs here rather than on a section's private one.
+    if (!clog_read_section_config("arena").Disabled) {
+        if (!first) clog_ArenaAppend(&arena, "\n");
+        clog_arena_usage(arena);
+    }
 
     LOG_DEBUG("Clientlog mrsend\n");
     mrsend(mrmachine, (char *)arenaState->Start);
