@@ -135,44 +135,50 @@ char **clog_get_start_argv(void) {
     return clog_start_argv;
 }
 
-// Each section function takes the arena by value; the worker receives a pointer to it.
-#define THUNK(name, call)                              \
-    static void clog_thunk_##name(void *p) {           \
-        clog_Arena arena = *(clog_Arena *)p;           \
-        call;                                          \
-    }
-THUNK(date, clog_date(arena))
-THUNK(startargs, clog_startargs(arena))
-THUNK(osversion, clog_osversion(arena))
-THUNK(winuptime, clog_winuptime(arena))
-THUNK(bios, clog_bios(arena))
-THUNK(domain, clog_domain(arena))
-THUNK(who, clog_who(10, arena))
-THUNK(cpuinfo, clog_cpuinfo(arena))
-THUNK(diskinfo, clog_diskinfo(arena))
-THUNK(winmemory, clog_winmemory(arena))
-THUNK(ipconfig, clog_ipconfig(arena))
-THUNK(winroute, clog_winroute(arena))
-THUNK(winports, clog_winports(arena))
-THUNK(tcp_connections, clog_tcp_connections(arena))
-THUNK(runningservices, clog_runningservices(arena))
-THUNK(eventlog, clog_eventlog(5, arena))
-THUNK(applications, clog_applications(arena))
-THUNK(kbs, clog_kbs(arena))
-THUNK(certificates, clog_certificates(arena))
-THUNK(registry, clog_registry(clog_cfgCachePath, arena))
-THUNK(reboots, clog_reboots(5, arena))
-THUNK(looptimes, clog_looptimes(arena))
-THUNK(clientversion, clog_clientversion(arena))
-THUNK(clock, clog_clock(arena))
-#undef THUNK
-
-// Unlike the others this one works on the real arena: the query state is allocated from it.
-static void clog_thunk_processes(void *p) {
-    clog_Arena *arena = (clog_Arena *)p;
+static void clog_processes_Run(clog_Arena *arena) {
     processes_Handle hProcesses = clog_processes_StartQuery(arena);
     clog_processes_EndAppendQuery(hProcesses, arena);
 }
+
+// One entry per section, in report order: X(name, loop-time name, call).
+// The call sees `arena` (by value, as the section functions take it) and `parena`
+// (the real arena, for sections whose query state is allocated from it).
+#define CLOG_SECTIONS(X) \
+    X(date, "clog_date", clog_date(arena)) \
+    X(startargs, "clog_startargs", clog_startargs(arena)) \
+    X(osversion, "clog_osversion", clog_osversion(arena)) \
+    X(winuptime, "clog_winuptime", clog_winuptime(arena)) \
+    X(bios, "clog_bios", clog_bios(arena)) \
+    X(domain, "clog_domain", clog_domain(arena)) \
+    X(who, "clog_who", clog_who(10, arena)) \
+    X(cpuinfo, "clog_cpuinfo", clog_cpuinfo(arena)) \
+    X(diskinfo, "clog_diskinfo", clog_diskinfo(arena)) \
+    X(winmemory, "clog_winmemory", clog_winmemory(arena)) \
+    X(ipconfig, "clog_ipconfig", clog_ipconfig(arena)) \
+    X(winroute, "clog_winroute", clog_winroute(arena)) \
+    X(winports, "clog_winports", clog_winports(arena)) \
+    X(tcp_connections, "clog_tcp_connections", clog_tcp_connections(arena)) \
+    X(processes, "clog_processes", clog_processes_Run(parena)) \
+    X(runningservices, "clog_runningservices", clog_runningservices(arena)) \
+    X(eventlog, "clog_eventlog", clog_eventlog(5, arena)) \
+    X(applications, "clog_applications", clog_applications(arena)) \
+    X(kbs, "clog_kbs", clog_kbs(arena)) \
+    X(certificates, "clog_certificates", clog_certificates(arena)) \
+    X(registry, "clog_registry", clog_registry(clog_cfgCachePath, arena)) \
+    X(reboots, "clog_reboots", clog_reboots(5, arena)) \
+    X(looptimes, "clog_looptimes", clog_looptimes(arena)) \
+    X(clientversion, "clog_clientversion", clog_clientversion(arena)) \
+    X(clock, "clog_clock", clog_clock(arena))
+
+#define CLOG_DEFINE_THUNK(name, loop, call)  \
+    static void clog_thunk_##name(void *p) {   \
+        clog_Arena *parena = (clog_Arena *)p;  \
+        clog_Arena arena = *parena;            \
+        (void)arena;                           \
+        call;                                  \
+    }
+CLOG_SECTIONS(CLOG_DEFINE_THUNK)
+#undef CLOG_DEFINE_THUNK
 
 void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
                void (*mrlog)(char *fmt, ...), const char *cfgCachePath) {
@@ -211,55 +217,20 @@ void clientlog(char *mrmachine, void (*mrsend)(char *machine, char *message),
     // Sections are separated by a single newline, written before each section
     // except the first, so that disabled sections leave no stray blank lines.
     int first = 1;
-#define SECTION(name, thunk)                                                      \
-    do {                                                                          \
-        clog_SectionConfig cfg_ = clog_read_section_config(name);                 \
-        if (cfg_.Disabled) break;                                                 \
-        if (!first) clog_ArenaAppend(&arena, "\n");                               \
-        first = 0;                                                                \
-        clog_run_section(name, "clog_" name, clog_section_timeout_ms(&cfg_, name), \
-                         thunk, &arena);                                          \
-    } while (0)
-
-    SECTION("date", clog_thunk_date);
-    SECTION("startargs", clog_thunk_startargs);
-    SECTION("osversion", clog_thunk_osversion);
-    SECTION("winuptime", clog_thunk_winuptime);
-    SECTION("bios", clog_thunk_bios);
-    SECTION("domain", clog_thunk_domain);
-    SECTION("who", clog_thunk_who);
-    SECTION("cpuinfo", clog_thunk_cpuinfo);
-    SECTION("diskinfo", clog_thunk_diskinfo);
-    SECTION("winmemory", clog_thunk_winmemory);
-    SECTION("ipconfig", clog_thunk_ipconfig);
-    SECTION("winroute", clog_thunk_winroute);
-    SECTION("winports", clog_thunk_winports);
-    SECTION("tcp_connections", clog_thunk_tcp_connections);
-
+#define CLOG_RUN_SECTION(name, loop, call)                                          \
+    do {                                                                            \
+        clog_SectionConfig cfg_ = clog_read_section_config(#name);                  \
+        if (cfg_.Disabled) break;                                                   \
+        if (!first) clog_ArenaAppend(&arena, "\n");                                 \
+        first = 0;                                                                  \
+        clog_run_section(#name, loop, clog_section_timeout_ms(&cfg_, #name),        \
+                         clog_thunk_##name, &arena);                                \
+    } while (0);
     // The CPU sample window must not overlap other collection, or MrBig would
-    // measure its own work as high CPU usage. The window is spent idle instead.
-    {
-        clog_SectionConfig cfg_ = clog_read_section_config("processes");
-        if (!cfg_.Disabled) {
-            LOG_DEBUG("Clientlog start processes query");
-            if (!first) clog_ArenaAppend(&arena, "\n");
-            first = 0;
-            clog_run_section("processes", "clog_processes_EndAppendQuery",
-                             clog_section_timeout_ms(&cfg_, "processes"), clog_thunk_processes, &arena);
-        }
-    }
-
-    SECTION("runningservices", clog_thunk_runningservices);
-    SECTION("eventlog", clog_thunk_eventlog);
-    SECTION("applications", clog_thunk_applications);
-    SECTION("kbs", clog_thunk_kbs);
-    SECTION("certificates", clog_thunk_certificates);
-    SECTION("registry", clog_thunk_registry);
-    SECTION("reboots", clog_thunk_reboots);
-    SECTION("looptimes", clog_thunk_looptimes);
-    SECTION("clientversion", clog_thunk_clientversion);
-    SECTION("clock", clog_thunk_clock);
-#undef SECTION
+    // measure its own work as high CPU usage; processes sits between its neighbours
+    // in this list so the window is spent idle instead.
+    CLOG_SECTIONS(CLOG_RUN_SECTION)
+#undef CLOG_RUN_SECTION
 
     LOG_DEBUG("Clientlog mrsend\n");
     mrsend(mrmachine, (char *)arenaState->Start);
