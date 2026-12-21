@@ -247,19 +247,15 @@ void clog_dotnet(clog_Arena scratch) {
     }
     if (!found) clog_ArenaAppend(&scratch, "(No .NET runtimes or SDKs found)\n");
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
-    clog_ArenaAppend(&scratch, "\n");
+    clog_ArenaAppend(&scratch, "\n\n");
 
-    if (dotnet_IIS(&scratch)) {
-
+    if (dotnet_IIS(&scratch))
         dotnet_IISModules(&scratch);
-        clog_utils_TrimTrailingNewlines(&scratch, NULL);
-        clog_ArenaAppend(&scratch, "\n");
-    } 
     else
         clog_ArenaAppend(&scratch, "[dotnet_iis_modules]\n"
                                    "(IIS modules not listed: IIS 7 or later is not installed)\n");
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
-    clog_ArenaAppend(&scratch, "\n");
+    clog_ArenaAppend(&scratch, "\n\n");
 }
 
 #ifdef STANDALONE
