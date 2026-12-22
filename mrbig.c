@@ -13,6 +13,7 @@ static struct display {
 	int s;
 	char* pdata;
 	int remaining;
+	int connected, tries, state;
 	struct display *next;
 } *mrdisplay;
 char cfgdir[256];
@@ -752,6 +753,73 @@ static int insert_status(char *machine, char *test, char *color)
 	return 1;
 }
 
+#define SEND_TOTAL_TIMEOUT_S 10
+#define SEND_DRAIN_TIMEOUT_S 5
+#define SEND_CONNECT_TRIES 2
+
+enum { DS_IDLE, DS_SENDING, DS_DRAINING, DS_DONE };
+
+static void display_close(struct display *mp)
+{
+    if (mp->s != -1) {
+        closesocket(mp->s);
+        mp->s = -1;
+    }
+}
+
+static void display_fail(struct display *mp, const char *what, int err)
+{
+    mrlog("send_update: %s %s:%d failed: [%d]", what,
+          inet_ntoa(mp->in_addr.sin_addr), ntohs(mp->in_addr.sin_port), err);
+    display_close(mp);
+    mp->state = DS_DONE;
+}
+
+/* Start a non-blocking connect. Returns 1 if the socket is in progress. */
+static int display_open(struct display *mp, char *p)
+{
+    struct sockaddr_in my_addr;
+    unsigned long nonblock = 1;
+
+    mp->s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (mp->s == -1) {
+        mrlog("send_update: socket failed: %d", WSAGetLastError());
+        return 0;
+    }
+    memset(&my_addr, 0, sizeof(my_addr));
+    my_addr.sin_family = AF_INET;
+    my_addr.sin_port = 0;
+    my_addr.sin_addr.s_addr = inet_addr(bind_addr);
+    if (bind(mp->s, (struct sockaddr *)&my_addr, sizeof my_addr) < 0) {
+        mrlog("send_update: bind(%s) failed: [%d]", bind_addr, WSAGetLastError());
+        display_close(mp);
+        return 0;
+    }
+    if (ioctlsocket(mp->s, FIONBIO, &nonblock) == SOCKET_ERROR) {
+        mrlog("send_update: ioctlsocket failed: %d", WSAGetLastError());
+        display_close(mp);
+        return 0;
+    }
+    if (debug) mrlog("Using address %s, port %d",
+                     inet_ntoa(mp->in_addr.sin_addr), ntohs(mp->in_addr.sin_port));
+    if (connect(mp->s, (struct sockaddr *)&mp->in_addr, sizeof(mp->in_addr)) == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        if (err != WSAEWOULDBLOCK) {
+            mrlog("send_update: connect: %d", err);
+            display_close(mp);
+            return 0;
+        }
+    }
+    mp->pdata = p;
+    mp->remaining = (int)strlen(p);
+    mp->connected = 0;
+    mp->state = DS_SENDING;
+    return 1;
+}
+
+/* Serialises senders: abandoned worker threads may still be running. */
+static volatile LONG send_lock = 0;
+
 /*
 TODO: We can optimise this by parsing out the test name and the colour
 and only send something if the colour has changed for this test
@@ -760,136 +828,128 @@ as often as we want without putting any more load on the bbd.
 */
 void send_update(char *p) {
     struct display *mp;
-    struct sockaddr_in my_addr;
-    struct linger l_optval;
-    unsigned long nonblock;
+    time_t start_time, drain_start = 0;
 
     if (!start_winsock()) return;
 
+    while (InterlockedCompareExchange(&send_lock, 1, 0) != 0) Sleep(10);
+
     for (mp = mrdisplay; mp; mp = mp->next) {
-        mp->s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (mp->s == -1) {
-            mrlog("send_update: socket failed: %d", WSAGetLastError());
-            continue;
-        }
-
-        memset(&my_addr, 0, sizeof(my_addr));
-        my_addr.sin_family = AF_INET;
-        my_addr.sin_port = 0;
-        my_addr.sin_addr.s_addr = inet_addr(bind_addr);
-        if (bind(mp->s, (struct sockaddr *)&my_addr, sizeof my_addr) < 0) {
-            mrlog("send_update: bind(%s) failed: [%d]", bind_addr, WSAGetLastError());
-            closesocket(mp->s);
-            mp->s = -1;
-            continue;
-        }
-
-        l_optval.l_onoff = 1;
-        l_optval.l_linger = 5;
-        nonblock = 1;
-        if (ioctlsocket(mp->s, FIONBIO, &nonblock) == SOCKET_ERROR) {
-            mrlog("send_update: ioctlsocket failed: %d", WSAGetLastError());
-            closesocket(mp->s);
-            mp->s = -1;
-            continue;
-        }
-        if (setsockopt(mp->s, SOL_SOCKET, SO_LINGER, (const char *)&l_optval, sizeof(l_optval)) == SOCKET_ERROR) {
-            mrlog("send_update: setsockopt failed: %d", WSAGetLastError());
-            closesocket(mp->s);
-            mp->s = -1;
-            continue;
-        }
-
-        if (debug) mrlog("Using address %s, port %d\n",
-                         inet_ntoa(mp->in_addr.sin_addr),
-                         ntohs(mp->in_addr.sin_port));
-        if (connect(mp->s, (struct sockaddr *)&mp->in_addr, sizeof(mp->in_addr)) == SOCKET_ERROR) {
-            if (WSAGetLastError() != WSAEWOULDBLOCK) {
-                mrlog("send_update: connect: %d", WSAGetLastError());
-                l_optval.l_onoff = 0;
-                l_optval.l_linger = 0;
-                setsockopt(mp->s, SOL_SOCKET, SO_LINGER, (const char *)&l_optval, sizeof(l_optval));
-                closesocket(mp->s);
-                mp->s = -1;
-                continue;
-            }
-        }
-
-        mp->pdata = p;
-        mp->remaining = strlen(p);
+        mp->s = -1;
+        mp->pdata = NULL;
+        mp->remaining = 0;
+        mp->connected = 0;
+        mp->tries = 1;
+        mp->state = DS_DONE;
+        if (!display_open(mp, p)) mp->state = DS_DONE;
     }
 
-    time_t start_time = time(NULL);
+    start_time = time(NULL);
 
     for (;;) {
         struct timeval timeo;
-        fd_set wfds;
-        int len;
-        int tot_remaining;
+        fd_set wfds, rfds, efds;
+        int active = 0, sending = 0, draining = 0;
+        time_t now_t = time(NULL);
+
+        FD_ZERO(&wfds);
+        FD_ZERO(&rfds);
+        FD_ZERO(&efds);
+        for (mp = mrdisplay; mp; mp = mp->next) {
+            if (mp->state == DS_SENDING) {
+                FD_SET(mp->s, &wfds);
+                FD_SET(mp->s, &efds);
+                sending++;
+            } else if (mp->state == DS_DRAINING) {
+                FD_SET(mp->s, &rfds);
+                draining++;
+            }
+        }
+        active = sending + draining;
+        if (!active) break;
+
+        if (now_t < start_time || now_t > start_time + SEND_TOTAL_TIMEOUT_S) {
+            mrlog("send_update: send loop timed out");
+            break;
+        }
+        if (!sending && drain_start && now_t > drain_start + SEND_DRAIN_TIMEOUT_S) {
+            if (debug) mrlog("send_update: drain timed out");
+            break;
+        }
+
         timeo.tv_sec = 1;
         timeo.tv_usec = 0;
-        FD_ZERO(&wfds);
-        tot_remaining = 0;
+        if (select(255 /* ignored on winsock */, draining ? &rfds : NULL,
+                   sending ? &wfds : NULL, sending ? &efds : NULL, &timeo) == SOCKET_ERROR) {
+            mrlog("send_update: select failed: %d", WSAGetLastError());
+            break;
+        }
+
         for (mp = mrdisplay; mp; mp = mp->next) {
-            if (mp->s != -1) {
-                if (mp->remaining > 0) {
-                    FD_SET(mp->s, &wfds);
-                    tot_remaining += mp->remaining;
-                }
-            }
-        }
-        if (tot_remaining == 0) {
-            /* all data sent to displays */
-            goto cleanup;
-        }
-        if (time(NULL) > start_time + 10 || time(NULL) < start_time) {
-            mrlog("send_update: send loop timed out");
-            /* this should not take more than 10 seconds. Network problem, so bail out */
-            goto cleanup;
-        }
-        select(255 /* ignored on winsock */, NULL, &wfds, NULL, &timeo);
-        for (mp = mrdisplay; mp; mp = mp->next) {
-            if (mp->s != -1) {
-                if (mp->remaining > 0) {
-                    len = send(mp->s, mp->pdata, mp->remaining, 0);
-                    if (len == SOCKET_ERROR) {
+            if (mp->state == DS_SENDING) {
+                int len;
+                if (!mp->connected) {
+                    int err = 0, errlen = sizeof err;
+                    if (!FD_ISSET(mp->s, &wfds) && !FD_ISSET(mp->s, &efds)) continue;
+                    if (getsockopt(mp->s, SOL_SOCKET, SO_ERROR, (char *)&err, &errlen) == SOCKET_ERROR)
+                        err = WSAGetLastError();
+                    if (err) {
+                        if (mp->tries < SEND_CONNECT_TRIES) {
+                            mrlog("send_update: connect to %s:%d failed: [%d], retrying",
+                                  inet_ntoa(mp->in_addr.sin_addr), ntohs(mp->in_addr.sin_port), err);
+                            display_close(mp);
+                            mp->tries++;
+                            Sleep(500);
+                            if (!display_open(mp, p)) mp->state = DS_DONE;
+                        } else {
+                            display_fail(mp, "connect", err);
+                        }
                         continue;
                     }
-                    mp->pdata += len;
-                    mp->remaining -= len;
-                    if (mp->remaining == 0) {
-                        shutdown(mp->s, SD_BOTH);
+                    mp->connected = 1;
+                }
+                len = send(mp->s, mp->pdata, mp->remaining, 0);
+                if (len == SOCKET_ERROR) {
+                    int err = WSAGetLastError();
+                    if (err != WSAEWOULDBLOCK) display_fail(mp, "send", err);
+                    continue;
+                }
+                mp->pdata += len;
+                mp->remaining -= len;
+                if (mp->remaining == 0) {
+                    /* Half-close: tell the server we are done, keep reading until it closes. */
+                    shutdown(mp->s, SD_SEND);
+                    mp->state = DS_DRAINING;
+                    if (!drain_start) drain_start = time(NULL);
+                }
+            } else if (mp->state == DS_DRAINING && FD_ISSET(mp->s, &rfds)) {
+                char buf[256];
+                int len = recv(mp->s, buf, sizeof buf, 0);
+                if (len == 0) {
+                    display_close(mp);
+                    mp->state = DS_DONE;
+                } else if (len == SOCKET_ERROR) {
+                    int err = WSAGetLastError();
+                    if (err != WSAEWOULDBLOCK) {
+                        /* A reset after the data was written is not fatal, but worth knowing. */
+                        if (debug) mrlog("send_update: recv after send: [%d]", err);
+                        display_close(mp);
+                        mp->state = DS_DONE;
                     }
                 }
             }
         }
     }
 
-cleanup:
+    for (mp = mrdisplay; mp; mp = mp->next) {
+        if (mp->state == DS_SENDING && mp->remaining > 0)
+            mrlog("send_update: %s:%d: %d bytes not sent",
+                  inet_ntoa(mp->in_addr.sin_addr), ntohs(mp->in_addr.sin_port), mp->remaining);
+        display_close(mp);
+        mp->state = DS_DONE;
+    }
 
-    /* initiate socket shutdowns */
-    for (mp = mrdisplay; mp; mp = mp->next) {
-        if (mp->s != -1) {
-            shutdown(mp->s, SD_BOTH);
-        }
-    }
-    /* gracefully terminate sockets, finally applying force */
-    for (mp = mrdisplay; mp; mp = mp->next) {
-        int i;
-        if (mp->s != -1) {
-            for (i = 0; i < 10; i++) {
-                if (closesocket(mp->s) == WSAEWOULDBLOCK) {
-                    Sleep(1000); /* wait for all data to be sent */
-                }
-            }
-            /* force the socket shut */
-            l_optval.l_onoff = 0;
-            l_optval.l_linger = 0;
-            setsockopt(mp->s, SOL_SOCKET, SO_LINGER, (const char *)&l_optval, sizeof(l_optval));
-            closesocket(mp->s);
-            mp->s = -1;
-        }
-    }
+    InterlockedExchange(&send_lock, 0);
 }
 
 /*	Send a status update. The format is:
