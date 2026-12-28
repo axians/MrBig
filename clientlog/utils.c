@@ -238,14 +238,13 @@ void clog_utils_TrimTrailingNewlines(clog_Arena *scratch, BYTE *from) {
 }
 
 #define ALIGN_MAX_COLUMNS 16
-#define ALIGN_TAB_WIDTH 4
 
 /** Pads the tab separated fields of every table in the output appended since `from`, so that
- * the columns line up with the header regardless of tab width. A table is a run of consecutive
- * lines containing a tab; all other lines (section names, blank lines, "(messages)") are kept
- * as they are. Each field is followed by as many tabs as it takes to reach the next column, which
- * starts on a tab stop (ALIGN_TAB_WIDTH, 4 characters) past the widest field in the column. Only tabs are added.
- * The last field of a line is not followed by anything.
+ * the columns line up with the header whatever the tab width, or if a viewer expands each tab to
+ * a fixed number of spaces. A table is a run of consecutive lines containing a tab; all other
+ * lines (section names, blank lines, "(messages)") are kept as they are. Every field is padded
+ * with spaces to the widest field in its column and followed by a single tab. The last field of
+ * a line is not padded.
  */
 void clog_utils_AlignTabColumns(clog_Arena *scratch, BYTE *from) {
     clog_ArenaState *state = (clog_ArenaState *)scratch->State;
@@ -290,24 +289,15 @@ void clog_utils_AlignTabColumns(clog_Arena *scratch, BYTE *from) {
             blockEnd = e ? e + 1 : blockEnd + l;
         }
 
-        // Column width: widest value plus at least one tab, rounded up to a tab stop.
-        for (size_t c = 0; c < ALIGN_MAX_COLUMNS; c++)
-            widths[c] = (widths[c] + ALIGN_TAB_WIDTH) / ALIGN_TAB_WIDTH * ALIGN_TAB_WIDTH;
-
         while (line < blockEnd) {
             char *e = strchr(line, '\n');
             size_t l = e ? (size_t)(e - line) : strlen(line);
             size_t col = 0, start = 0;
             for (size_t i = 0; i <= l; i++) {
                 if (i == l || line[i] == '\t') {
-                    clog_ArenaAppend(scratch, "%.*s", (int)(i - start), line + start);
-                    if (i < l) {
-                        // Tabs needed to reach the next column; they all land on tab stops.
-                        size_t len = i - start;
-                        size_t width = col < ALIGN_MAX_COLUMNS ? widths[col] : ALIGN_TAB_WIDTH;
-                        size_t tabs = len < width ? (width - len / ALIGN_TAB_WIDTH * ALIGN_TAB_WIDTH) / ALIGN_TAB_WIDTH : 1;
-                        while (tabs--) clog_ArenaAppend(scratch, "\t");
-                    }
+                    int w = (i < l && col < ALIGN_MAX_COLUMNS) ? (int)widths[col] : 0;
+                    clog_ArenaAppend(scratch, "%-*.*s%s", w, (int)(i - start), line + start,
+                                     i < l ? "\t" : "");
                     col++;
                     start = i + 1;
                 }
