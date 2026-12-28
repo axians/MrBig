@@ -239,10 +239,15 @@ static const char *append_time_jump_table(char *msg, int *pos, size_t msgsz,
 
     *pos += snprintf(
         msg + *pos, msgsz - *pos,
-        "<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\">\n"
-        "<thead><tr><th>Status</th><th>RecordId</th><th>Event Time (UTC)</th>"
-        "<th>Old Time (UTC)</th><th>New Time (UTC)</th>"
-        "<th>Diff (s)</th><th>Reason</th></tr></thead>\n<tbody>\n");
+        "<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\" "
+        "style=\"width:100%%;table-layout:fixed;white-space:normal\">\n"
+        "<thead><tr><th style=\"width:4em\">Status</th>"
+        "<th style=\"width:6em\">RecordId</th>"
+        "<th style=\"width:12em\">Event Time (UTC)</th>"
+        "<th style=\"width:12em\">Old Time (UTC)</th>"
+        "<th style=\"width:12em\">New Time (UTC)</th>"
+        "<th style=\"width:5em\">Diff (s)</th><th>Reason</th></tr></thead>\n"
+        "<tbody>\n");
 
     hLog = EvtQuery(NULL, L"System", QUERY,
                     EvtQueryChannelPath | EvtQueryReverseDirection);
@@ -362,6 +367,15 @@ static const char *append_time_jump_table(char *msg, int *pos, size_t msgsz,
         if (i < NTP_ALARMING_EVENTS && NTP_ALARMING_EVENTS > 0)
             worst_color = color_worst(worst_color, rc);
 
+        /* Break before "Process:" and let long paths wrap in the cell */
+        char reason[1100];
+        char *pr = strstr(msgtext, "Process:");
+        if (pr && pr > msgtext)
+            snprintf(reason, sizeof reason, "%.*s<br>%s",
+                     (int)(pr - msgtext), msgtext, pr);
+        else
+            snprintf(reason, sizeof reason, "%s", msgtext);
+
         *pos +=
             snprintf(msg + *pos, msgsz - *pos,
                      "<tr><td>&%s</td>"
@@ -369,9 +383,12 @@ static const char *append_time_jump_table(char *msg, int *pos, size_t msgsz,
                      "<td style=\"white-space:nowrap\"><small>%s</small></td>"
                      "<td style=\"white-space:nowrap\"><small>%s</small></td>"
                      "<td><small>%s</small></td>"
-                     "<td>%ld</td><td>%s</td></tr>\n",
+                     "<td>%ld</td>"
+                     "<td style=\"white-space:normal;word-break:break-all;"
+                     "overflow-wrap:anywhere\">"
+                     "%s</td></tr>\n",
                      rc, (unsigned long long)recordId, evtTime, ts_old, ts_new,
-                     diff, msgtext);
+                     diff, reason);
 
         /* Separator after the last alarming event */
         if (i == NTP_ALARMING_EVENTS - 1 && i < (int)n - 1)

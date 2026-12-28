@@ -54,6 +54,7 @@ LPSTR clog_utils_PrettySystemtime(SYSTEMTIME *t, UINT8 flags, LPSTR out, size_t 
 DWORD clog_utils_RunCmdSynchronously(CHAR *cmdline, clog_Arena scratch);
 DWORD clog_utils_RunCmdSynchronouslyWithTimeout(CHAR *cmdline, clog_Arena scratch, DWORD timeoutMs);
 DWORD clog_utils_RunCmdSynchronouslyToBuffer(CHAR *cmdline, CHAR *buffer, size_t bufferSize);
+void clog_utils_AlignTabColumns(clog_Arena *scratch, BYTE *from);
 void clog_utils_TrimTrailingNewlines(clog_Arena *scratch, BYTE *from);
 typedef BOOL (*clog_utils_ConfigSectionLineFn)(const CHAR *path, DWORD lineNo,
                                                const CHAR *line, void *ctx);
@@ -62,6 +63,8 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
                                   void *ctx);
 
 BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize);
+// Full path to the native 64-bit powershell.exe (Sysnative when running as WOW64).
+BOOL clog_utils_GetPowershellPath(CHAR *path, size_t pathSize);
 
 /* applications */
 void clog_applications(clog_Arena scratch);

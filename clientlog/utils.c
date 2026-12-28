@@ -103,6 +103,27 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
 
 
 
+BOOL clog_utils_GetPowershellPath(CHAR *path, size_t pathSize) {
+    CHAR windows[MAX_PATH];
+    BOOL wow64 = FALSE;
+
+    if (path == NULL || pathSize == 0)
+        return FALSE;
+    // GetWindowsDirectory can be redirected per-user on terminal servers.
+    UINT len = GetSystemWindowsDirectoryA(windows, sizeof(windows));
+    if (!len || len >= sizeof(windows))
+        return FALSE;
+    if (!IsWow64Process(GetCurrentProcess(), &wow64))
+        return FALSE;
+    int n = snprintf(path, pathSize,
+                     "%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe",
+                     windows, wow64 ? "Sysnative" : "System32");
+    if (n <= 0 || (size_t)n >= pathSize)
+        return FALSE;
+    DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize) {
     DWORD pathLen;
     CHAR *separator;
@@ -214,6 +235,78 @@ void clog_utils_TrimTrailingNewlines(clog_Arena *scratch, BYTE *from) {
     if (state->CurrentStart < state->End) {
         *state->CurrentStart = '\0';
     }
+}
+
+#define ALIGN_MAX_COLUMNS 16
+
+/** Pads the tab separated fields of every table in the output appended since `from`, so that
+ * the columns line up with the header whatever the tab width, or if a viewer expands each tab to
+ * a fixed number of spaces. A table is a run of consecutive lines containing a tab; all other
+ * lines (section names, blank lines, "(messages)") are kept as they are. Every field is padded
+ * with spaces to the widest field in its column and followed by a single tab. The last field of
+ * a line is not padded.
+ */
+void clog_utils_AlignTabColumns(clog_Arena *scratch, BYTE *from) {
+    clog_ArenaState *state = (clog_ArenaState *)scratch->State;
+    if (!state || !state->Start || !state->End || !state->CurrentStart) return;
+    if (!from || from < state->Start) from = state->Start;
+    if (from >= state->CurrentStart) return;
+
+    size_t size = (size_t)(state->CurrentStart - from);
+    char *text = malloc(size + 1);
+    if (!text) return;
+    memcpy(text, from, size);
+    text[size] = '\0';
+    state->CurrentStart = from;
+    *from = '\0';
+
+    char *line = text;
+    while (*line) {
+        char *end = strchr(line, '\n');
+        size_t lineLen = end ? (size_t)(end - line) : strlen(line);
+        if (!memchr(line, '\t', lineLen)) {
+            clog_ArenaAppend(scratch, "%.*s%s", (int)lineLen, line, end ? "\n" : "");
+            line = end ? end + 1 : line + lineLen;
+            continue;
+        }
+
+        // Find the end of this table and the width of each column.
+        size_t widths[ALIGN_MAX_COLUMNS] = {0};
+        char *blockEnd = line;
+        while (*blockEnd) {
+            char *e = strchr(blockEnd, '\n');
+            size_t l = e ? (size_t)(e - blockEnd) : strlen(blockEnd);
+            if (!memchr(blockEnd, '\t', l)) break;
+            size_t col = 0, start = 0;
+            for (size_t i = 0; i <= l; i++) {
+                if (i == l || blockEnd[i] == '\t') {
+                    if (i < l && col < ALIGN_MAX_COLUMNS && i - start > widths[col])
+                        widths[col] = i - start;
+                    col++;
+                    start = i + 1;
+                }
+            }
+            blockEnd = e ? e + 1 : blockEnd + l;
+        }
+
+        while (line < blockEnd) {
+            char *e = strchr(line, '\n');
+            size_t l = e ? (size_t)(e - line) : strlen(line);
+            size_t col = 0, start = 0;
+            for (size_t i = 0; i <= l; i++) {
+                if (i == l || line[i] == '\t') {
+                    int w = (i < l && col < ALIGN_MAX_COLUMNS) ? (int)widths[col] : 0;
+                    clog_ArenaAppend(scratch, "%-*.*s%s", w, (int)(i - start), line + start,
+                                     i < l ? "\t" : "");
+                    col++;
+                    start = i + 1;
+                }
+            }
+            if (e) clog_ArenaAppend(scratch, "\n");
+            line = e ? e + 1 : line + l;
+        }
+    }
+    free(text);
 }
 
 /** Run a shell command and capture its output to a buffer. The buffer will be null-terminated.

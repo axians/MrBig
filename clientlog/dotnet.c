@@ -89,7 +89,7 @@ static void dotnet_Framework(clog_Arena *a, int *found) {
 
 static BOOL dotnet_IIS(clog_Arena *a) {
     const char *key = "SOFTWARE\\Microsoft\\InetStp";
-    clog_ArenaAppend(a, "[dotnet_iis]\n");
+    clog_ArenaAppend(a, "[dotnet_iis]\nProduct\tVersion\n");
     DWORD major, minor, size = sizeof(major);
     LONG status = RegGetValueA(HKEY_LOCAL_MACHINE, key, "MajorVersion",
                                RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
@@ -111,7 +111,7 @@ static BOOL dotnet_IIS(clog_Arena *a) {
         clog_ArenaAppend(a, "(Error: cannot read IIS version %ld)\n", status);
         return FALSE;
     }
-    clog_ArenaAppend(a, "Product\tVersion\nIIS\t%lu.%lu\n\n",
+    clog_ArenaAppend(a, "IIS\t%lu.%lu\n\n",
                      (unsigned long)major, (unsigned long)minor);
     return major >= 7;
 }
@@ -120,27 +120,20 @@ static void dotnet_IISModules(clog_Arena *a, BOOL supported) {
     static const char script[] =
 #include <iis_modules_script.h>
         ;
-    char windows[MAX_PATH], command[4096];
-    BOOL wow64 = FALSE;
+    char powershell[MAX_PATH], command[4096];
     clog_ArenaAppend(a, "[dotnet_iis_modules]\n"
                         "Type\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
     if (!supported) {
         clog_ArenaAppend(a, "(IIS modules not listed: IIS 7 or later is not installed)\n");
         return;
     }
-    UINT len = GetWindowsDirectoryA(windows, sizeof(windows));
-    if (!len || len >= sizeof(windows)) {
-        clog_ArenaAppend(a, "(IIS modules error: cannot locate Windows directory)\n");
-        return;
-    }
-    if (!IsWow64Process(GetCurrentProcess(), &wow64)) {
-        clog_ArenaAppend(a, "(IIS modules error: cannot determine process architecture)\n");
+    if (!clog_utils_GetPowershellPath(powershell, sizeof(powershell))) {
+        clog_ArenaAppend(a, "(IIS modules error: cannot locate powershell.exe)\n");
         return;
     }
     int n = snprintf(command, sizeof(command),
-                     "\"%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-                     "-NoProfile -NonInteractive -Command \"%s\"",
-                     windows, wow64 ? "Sysnative" : "System32", script);
+                     "\"%s\" -NoProfile -NonInteractive -Command \"%s\"",
+                     powershell, script);
     if (n < 0 || (size_t)n >= sizeof(command)) {
         clog_ArenaAppend(a, "(IIS modules error: command too long)\n");
         return;
@@ -230,6 +223,7 @@ static void dotnet_Architecture(clog_Arena *a, const char *arch,
 void clog_dotnet(clog_Arena scratch) {
     SYSTEM_INFO system;
     int found = 0;
+    BYTE *from = ((clog_ArenaState *)scratch.State)->CurrentStart;
     clog_ArenaAppend(&scratch, "[dotnet_framework]\nFramework\tVersion\tRelease\n");
     dotnet_Framework(&scratch, &found);
     if (!found) clog_ArenaAppend(&scratch, "(No .NET Framework found)\n");
@@ -258,6 +252,7 @@ void clog_dotnet(clog_Arena scratch) {
     clog_ArenaAppend(&scratch, "\n\n");
 
     dotnet_IISModules(&scratch, iisModules);
+    clog_utils_AlignTabColumns(&scratch, from);
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 }

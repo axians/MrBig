@@ -474,7 +474,8 @@ static void processes_AttachServicesToRows(processes_Table *table, const char *s
 }
 
 void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
-    clog_ArenaAppend(a, "\n%-31s\t%6s\t%6s\t%-31s\t%8s\t%8s\t%10s\t%12s\t%-31s\n",
+    BYTE *from = ((clog_ArenaState *)a->State)->CurrentStart;
+    clog_ArenaAppend(a, "\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
                      "PROCESS", "PID", "PPID", "USER", "CPU%", "CPU%/CORE", "CPUTIME", "MEMORY", "SERVICES");
 
     if (t.ErrorCode != ERROR_SUCCESS) {
@@ -516,7 +517,7 @@ void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
                      s / 3600, (unsigned)(s / 60 % 60), (unsigned)(s % 60));
         }
 
-        clog_ArenaAppend(a, "%-31s\t%6ld\t%6lu\t%-31s\t%6.1lf %%\t%6.1lf %%\t%10s\t%12s\t%-31s\n",
+        clog_ArenaAppend(a, "%s\t%ld\t%lu\t%s\t%.1lf %%\t%.1lf %%\t%s\t%s\t%s\n",
                          t.Rows[i].Process,
                          t.Rows[i].PID,
                          (unsigned long)t.Rows[i].PPID,
@@ -527,6 +528,7 @@ void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
                          memoryBuf,
                          servicesText[0] != '\0' ? servicesText : "-");
     }
+    clog_utils_AlignTabColumns(a, from);
 }
 
 INT8 processes__CompareName(processes_TableRow *a, processes_TableRow *b) {
