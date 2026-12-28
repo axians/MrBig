@@ -299,6 +299,85 @@ static void kbs_scanRegistryUninstall(clog_Arena *scratch, TreeSet **kbs, const 
 }
 
 #define KBS_WMI_NEXT_TIMEOUT_MS 10000
+#define KBS_POWERSHELL_TIMEOUT_MS 10000
+
+// Parses "KB<number> YYYY-MM-DD" at line, returns 1 on success.
+static int kbs_parsePowershellLine(const char *line, DWORD *kb, char *dateStr) {
+    if (line[0] != 'K' || line[1] != 'B')
+        return 0;
+    const char *p = line + 2;
+    if (*p < '0' || *p > '9')
+        return 0;
+    DWORD value = 0;
+    while (*p >= '0' && *p <= '9') {
+        value = value * 10 + (DWORD)(*p - '0');
+        p++;
+    }
+    if (*p != ' ' || value == 0)
+        return 0;
+    p++;
+    int year, month, day, n = 0;
+    if (sscanf(p, "%4d-%2d-%2d%n", &year, &month, &day, &n) != 3 || n != 10 ||
+        year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 ||
+        day > 31)
+        return 0;
+    *kb = value;
+    memcpy(dateStr, p, 10);
+    dateStr[10] = '\0';
+    return 1;
+}
+
+// Complements WMI/registry data with Get-HotFix when PowerShell is available,
+// mainly to fill in KBs that are missing or have no known install date.
+static void kbs_scanPowershell(clog_Arena *scratch, TreeSet **kbs) {
+    static const char script[] =
+        "Get-HotFix | ForEach-Object { if ($_.HotFixID) { $d='1970-01-01'; "
+        "if ($_.InstalledOn) { $d=$_.InstalledOn.ToString('yyyy-MM-dd',"
+        "[Globalization.CultureInfo]::InvariantCulture) }; "
+        "$_.HotFixID+' '+$d } }";
+    char exe[MAX_PATH], command[1024];
+
+    if (!clog_utils_GetPowershellPath(exe, sizeof(exe)) ||
+        GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES) {
+        LOG_DEBUG("\tkbs.c: PowerShell not available, skipping Get-HotFix.");
+        return;
+    }
+    snprintf(command, sizeof(command),
+             "\"%s\" -NoProfile -NonInteractive -Command \"%s\"", exe, script);
+
+    clog_ArenaState *state = (clog_ArenaState *)scratch->State;
+    BYTE *outputStart = state->CurrentStart;
+    LOG_DEBUG("\tkbs.c: Running Get-HotFix through PowerShell.");
+    DWORD status = clog_utils_RunCmdSynchronouslyWithTimeout(
+        command, *scratch, KBS_POWERSHELL_TIMEOUT_MS);
+
+    if (status == ERROR_SUCCESS) {
+        // Output is parsed in place (it is NUL-terminated by the arena), then
+        // discarded from the report.
+        char *line = (char *)outputStart;
+        while (*line) {
+            char *next = strchr(line, '\n');
+            if (next)
+                *next = '\0';
+            char *cr = strchr(line, '\r');
+            if (cr)
+                *cr = '\0';
+            DWORD kb;
+            char dateStr[11];
+            if (kbs_parsePowershellLine(line, &kb, dateStr)) {
+                LOG_DEBUG("\t\tkbs.c: PowerShell found KB%lu installed %s.", kb,
+                          dateStr);
+                kbs_UpsertKB(kbs, scratch, kb, dateStr);
+            }
+            if (!next)
+                break;
+            line = next + 1;
+        }
+    } else {
+        LOG_DEBUG("\tkbs.c: Get-HotFix failed, error %lu.", status);
+    }
+    state->CurrentStart = outputStart;
+}
 
 void clog_kbs(clog_Arena scratch) {
     TreeSet *kbs = NULL;
@@ -416,6 +495,7 @@ Cleanup:
     kbs_scanRegistryUninstall(&scratch, &kbs,
         L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
         KEY_WOW64_64KEY);
+    kbs_scanPowershell(&scratch, &kbs);
 
     if (kbs) {
         LOG_DEBUG("\tkbs.c: Printing KBs to output.");
@@ -430,6 +510,8 @@ Cleanup:
 }
 
 #ifdef STANDALONE
+void (*clog_mrlog)(char *fmt, ...) = NULL;
+
 int main(int argc, CHAR *argv[]) {
     clog_ArenaState *st = clog_ArenaMake(0x20000);
     clog_kbs(st->Memory);
