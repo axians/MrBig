@@ -118,7 +118,10 @@ BOOL clog_utils_GetPowershellPath(CHAR *path, size_t pathSize) {
     int n = snprintf(path, pathSize,
                      "%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe",
                      windows, wow64 ? "Sysnative" : "System32");
-    return n > 0 && (size_t)n < pathSize;
+    if (n <= 0 || (size_t)n >= pathSize)
+        return FALSE;
+    DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize) {

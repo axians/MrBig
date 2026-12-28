@@ -128,7 +128,7 @@ static void dotnet_IISModules(clog_Arena *a, BOOL supported) {
         return;
     }
     if (!clog_utils_GetPowershellPath(powershell, sizeof(powershell))) {
-        clog_ArenaAppend(a, "(IIS modules error: cannot locate PowerShell)\n");
+        clog_ArenaAppend(a, "(IIS modules error: cannot locate powershell.exe)\n");
         return;
     }
     int n = snprintf(command, sizeof(command),
