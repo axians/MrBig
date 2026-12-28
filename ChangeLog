@@ -1,3 +1,5 @@
+2026-12-28 Release MrBig-0.27.1
+
 2026-12-28 clientlog column headers and tab separated tables
     The dotnet_iis section now always prints its Product/Version header, also
     when IIS is not installed or its version cannot be read. Errors from the
