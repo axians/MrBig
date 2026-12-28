@@ -474,6 +474,7 @@ static void processes_AttachServicesToRows(processes_Table *table, const char *s
 }
 
 void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
+    BYTE *from = ((clog_ArenaState *)a->State)->CurrentStart;
     clog_ArenaAppend(a, "\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
                      "PROCESS", "PID", "PPID", "USER", "CPU%", "CPU%/CORE", "CPUTIME", "MEMORY", "SERVICES");
 
@@ -527,6 +528,7 @@ void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
                          memoryBuf,
                          servicesText[0] != '\0' ? servicesText : "-");
     }
+    clog_utils_AlignTabColumns(a, from);
 }
 
 INT8 processes__CompareName(processes_TableRow *a, processes_TableRow *b) {

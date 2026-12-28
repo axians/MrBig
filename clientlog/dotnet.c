@@ -223,6 +223,7 @@ static void dotnet_Architecture(clog_Arena *a, const char *arch,
 void clog_dotnet(clog_Arena scratch) {
     SYSTEM_INFO system;
     int found = 0;
+    BYTE *from = ((clog_ArenaState *)scratch.State)->CurrentStart;
     clog_ArenaAppend(&scratch, "[dotnet_framework]\nFramework\tVersion\tRelease\n");
     dotnet_Framework(&scratch, &found);
     if (!found) clog_ArenaAppend(&scratch, "(No .NET Framework found)\n");
@@ -251,6 +252,7 @@ void clog_dotnet(clog_Arena scratch) {
     clog_ArenaAppend(&scratch, "\n\n");
 
     dotnet_IISModules(&scratch, iisModules);
+    clog_utils_AlignTabColumns(&scratch, from);
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 }

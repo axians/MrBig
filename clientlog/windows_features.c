@@ -44,6 +44,7 @@ void clog_windows_features(const char *cfgCachePath, clog_Arena scratch) {
         ;
     char powershell[MAX_PATH], localPath[MAX_PATH], command[4096];
     unsigned int mask = 0;
+    BYTE *from = NULL;
 
     if (cfgCachePath)
         clog_utils_ReadConfigSection(cfgCachePath, "windows_features",
@@ -60,6 +61,7 @@ void clog_windows_features(const char *cfgCachePath, clog_Arena scratch) {
     }
 
     clog_ArenaAppend(&scratch, "[windows_features]\n");
+    from = ((clog_ArenaState *)scratch.State)->CurrentStart;
     if (!clog_utils_GetPowershellPath(powershell, sizeof(powershell))) {
         clog_ArenaAppend(&scratch, "Windows features error: cannot locate PowerShell\n");
         return;
@@ -72,6 +74,7 @@ void clog_windows_features(const char *cfgCachePath, clog_Arena scratch) {
         return;
     }
     clog_utils_RunCmdSynchronouslyWithTimeout(command, scratch, 60000);
+    clog_utils_AlignTabColumns(&scratch, from);
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 }
