@@ -42,9 +42,7 @@ void clog_windows_features(const char *cfgCachePath, clog_Arena scratch) {
     static const char script[] =
 #include <windows_features_script.h>
         ;
-    char windows[MAX_PATH], localPath[MAX_PATH], command[4096];
-    BOOL wow64 = FALSE;
-    UINT len;
+    char powershell[MAX_PATH], localPath[MAX_PATH], command[4096];
     unsigned int mask = 0;
 
     if (cfgCachePath)
@@ -62,19 +60,13 @@ void clog_windows_features(const char *cfgCachePath, clog_Arena scratch) {
     }
 
     clog_ArenaAppend(&scratch, "[windows_features]\n");
-    len = GetWindowsDirectoryA(windows, sizeof(windows));
-    if (!len || len >= sizeof(windows)) {
-        clog_ArenaAppend(&scratch, "Windows features error: cannot locate Windows directory\n");
-        return;
-    }
-    if (!IsWow64Process(GetCurrentProcess(), &wow64)) {
-        clog_ArenaAppend(&scratch, "Windows features error: cannot determine process architecture\n");
+    if (!clog_utils_GetPowershellPath(powershell, sizeof(powershell))) {
+        clog_ArenaAppend(&scratch, "Windows features error: cannot locate PowerShell\n");
         return;
     }
     int n = snprintf(command, sizeof(command),
-                     "\"%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-                     "-NoProfile -NonInteractive -Command \"$mask=%u;%s\"",
-                     windows, wow64 ? "Sysnative" : "System32", mask, script);
+                     "\"%s\" -NoProfile -NonInteractive -Command \"$mask=%u;%s\"",
+                     powershell, mask, script);
     if (n < 0 || (size_t)n >= sizeof(command)) {
         clog_ArenaAppend(&scratch, "Windows features error: command too long\n");
         return;

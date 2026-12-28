@@ -120,27 +120,20 @@ static void dotnet_IISModules(clog_Arena *a, BOOL supported) {
     static const char script[] =
 #include <iis_modules_script.h>
         ;
-    char windows[MAX_PATH], command[4096];
-    BOOL wow64 = FALSE;
+    char powershell[MAX_PATH], command[4096];
     clog_ArenaAppend(a, "[dotnet_iis_modules]\n"
                         "Type\tKind\tName\tVersion\tPrecondition\tImage or assembly\n");
     if (!supported) {
         clog_ArenaAppend(a, "(IIS modules not listed: IIS 7 or later is not installed)\n");
         return;
     }
-    UINT len = GetWindowsDirectoryA(windows, sizeof(windows));
-    if (!len || len >= sizeof(windows)) {
-        clog_ArenaAppend(a, "(IIS modules error: cannot locate Windows directory)\n");
-        return;
-    }
-    if (!IsWow64Process(GetCurrentProcess(), &wow64)) {
-        clog_ArenaAppend(a, "(IIS modules error: cannot determine process architecture)\n");
+    if (!clog_utils_GetPowershellPath(powershell, sizeof(powershell))) {
+        clog_ArenaAppend(a, "(IIS modules error: cannot locate PowerShell)\n");
         return;
     }
     int n = snprintf(command, sizeof(command),
-                     "\"%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-                     "-NoProfile -NonInteractive -Command \"%s\"",
-                     windows, wow64 ? "Sysnative" : "System32", script);
+                     "\"%s\" -NoProfile -NonInteractive -Command \"%s\"",
+                     powershell, script);
     if (n < 0 || (size_t)n >= sizeof(command)) {
         clog_ArenaAppend(a, "(IIS modules error: command too long)\n");
         return;

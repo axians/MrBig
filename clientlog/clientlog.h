@@ -62,6 +62,8 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
                                   void *ctx);
 
 BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize);
+// Full path to the native 64-bit powershell.exe (Sysnative when running as WOW64).
+BOOL clog_utils_GetPowershellPath(CHAR *path, size_t pathSize);
 
 /* applications */
 void clog_applications(clog_Arena scratch);
