@@ -93,7 +93,7 @@ eventlog: $(ODIR)/eventlog.o $(ODIR)/utils.o $(ODIR)/arena.o
 ipconfig: $(ODIR)/ipconfig.o $(ODIR)/utils.o $(ODIR)/arena.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^
 
-kbs: $(ODIR)/kbs.o $(ODIR)/arena.o
+kbs: $(ODIR)/kbs.o $(ODIR)/utils.o $(ODIR)/arena.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^ -lole32 -loleaut32
 
 osversion: $(ODIR)/osversion.o
