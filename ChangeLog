@@ -6,7 +6,7 @@
     instead of space padded, matching the dotnet sections. The dotnet,
     windows_features and process tables are tab separated, with extra tabs
     added so every column starts on a tab stop past its widest value and lines
-    up with its header (8 character tab stops).
+    up with its header (4 character tab stops).
 
 2026-12-28 clientlog kbs missing install dates
     The kbs section now also asks PowerShell (Get-HotFix) for installed KBs,
