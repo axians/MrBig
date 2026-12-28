@@ -1,3 +1,12 @@
+2026-12-28 reports to Xymon sometimes lost
+    Reports sent to Xymon/BB displays could occasionally be lost because the
+    connection was reset before the data was delivered. mrbig now finishes
+    sending, signals end of data and waits for the display to close the
+    connection (up to 5 s) before closing the socket. Connect and send errors
+    are now logged, a failed connect is retried once, and only one report is
+    sent at a time. This greatly reduces lost reports, but occasional losses
+    can still occur.
+
 2026-12-21 Release MrBig-0.27.0
 
 2026-12-21 clientlog processes CPU columns and CPU time
