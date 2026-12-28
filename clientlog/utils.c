@@ -103,6 +103,27 @@ BOOL clog_utils_ReadConfigSection(const CHAR *path, const CHAR *sectionName,
 
 
 
+BOOL clog_utils_GetPowershellPath(CHAR *path, size_t pathSize) {
+    CHAR windows[MAX_PATH];
+    BOOL wow64 = FALSE;
+
+    if (path == NULL || pathSize == 0)
+        return FALSE;
+    // GetWindowsDirectory can be redirected per-user on terminal servers.
+    UINT len = GetSystemWindowsDirectoryA(windows, sizeof(windows));
+    if (!len || len >= sizeof(windows))
+        return FALSE;
+    if (!IsWow64Process(GetCurrentProcess(), &wow64))
+        return FALSE;
+    int n = snprintf(path, pathSize,
+                     "%s\\%s\\WindowsPowerShell\\v1.0\\powershell.exe",
+                     windows, wow64 ? "Sysnative" : "System32");
+    if (n <= 0 || (size_t)n >= pathSize)
+        return FALSE;
+    DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 BOOL clog_utils_BuildLocalConfigPath(CHAR *path, size_t pathSize) {
     DWORD pathLen;
     CHAR *separator;
