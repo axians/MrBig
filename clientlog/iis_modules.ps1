@@ -39,15 +39,15 @@ try {
                         }
                     }
                 } catch {
-                    'IIS modules error ' + $stage + ': ' + ($_.Exception.Message -replace '[\r\n\t]', ' ')
+                    '(IIS modules error ' + $stage + ': ' + ($_.Exception.Message -replace '[\r\n\t]', ' ') + ')'
                 }
             }
         } catch {
-            'IIS modules error ' + $stage + ': ' + ($_.Exception.Message -replace '[\r\n\t]', ' ')
+            '(IIS modules error ' + $stage + ': ' + ($_.Exception.Message -replace '[\r\n\t]', ' ') + ')'
         }
     }
 } catch {
-    'IIS modules error ' + $stage + ': ' + ($_.Exception.Message -replace '[\r\n\t]', ' ')
+    '(IIS modules error ' + $stage + ': ' + ($_.Exception.Message -replace '[\r\n\t]', ' ') + ')'
 } finally {
     if ($a) { $a.Dispose() }
 }

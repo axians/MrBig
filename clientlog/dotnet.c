@@ -89,7 +89,7 @@ static void dotnet_Framework(clog_Arena *a, int *found) {
 
 static BOOL dotnet_IIS(clog_Arena *a) {
     const char *key = "SOFTWARE\\Microsoft\\InetStp";
-    clog_ArenaAppend(a, "[dotnet_iis]\n");
+    clog_ArenaAppend(a, "[dotnet_iis]\nProduct\tVersion\n");
     DWORD major, minor, size = sizeof(major);
     LONG status = RegGetValueA(HKEY_LOCAL_MACHINE, key, "MajorVersion",
                                RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
@@ -111,7 +111,7 @@ static BOOL dotnet_IIS(clog_Arena *a) {
         clog_ArenaAppend(a, "(Error: cannot read IIS version %ld)\n", status);
         return FALSE;
     }
-    clog_ArenaAppend(a, "Product\tVersion\nIIS\t%lu.%lu\n\n",
+    clog_ArenaAppend(a, "IIS\t%lu.%lu\n\n",
                      (unsigned long)major, (unsigned long)minor);
     return major >= 7;
 }
