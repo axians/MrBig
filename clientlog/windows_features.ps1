@@ -21,12 +21,7 @@ try {
     } | Sort-Object -Property @{Expression={if ((Get-FeatureState $_) -eq 'Installed') { 0 } else { 1 }}},
                               @{Expression={Get-FeatureState $_}}, Name)
 
-    $width = 50
-    foreach ($f in $features) {
-        $name = ('' + $f.Name) -replace '[\r\n\t]', ' '
-        if ($name.Length -gt $width) { $width = $name.Length }
-    }
-    'FeatureName'.PadRight($width) + '  State'
+    'FeatureName' + [char]9 + 'State'
     if ($features.Count -eq 0) {
         if ($mask -eq 0) { '(No Windows Server features returned)' }
         else { '(No matching Windows Server features)' }
@@ -34,7 +29,7 @@ try {
     foreach ($f in $features) {
         $name = ('' + $f.Name) -replace '[\r\n\t]', ' '
         $state = Get-FeatureState $f
-        $name.PadRight($width) + '  ' + (('' + $state) -replace '[\r\n\t]', ' ')
+        $name + [char]9 + (('' + $state) -replace '[\r\n\t]', ' ')
     }
 } catch {
     'Windows features error: ' + ($_.Exception.Message -replace '[\r\n\t]', ' ')

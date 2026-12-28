@@ -1,3 +1,12 @@
+2026-12-28 clientlog column headers and tab separated tables
+    The dotnet_iis section now always prints its Product/Version header, also
+    when IIS is not installed or its version cannot be read. Errors from the
+    IIS modules script are wrapped in parentheses like other clientlog errors.
+    The windows_features section is now tab separated (FeatureName<TAB>State)
+    instead of space padded, matching the dotnet sections. The CPU% and
+    CPU%/CORE columns in the process tables are widened so they line up with
+    their headers.
+
 2026-12-21 Release MrBig-0.27.0
 
 2026-12-21 clientlog processes CPU columns and CPU time
