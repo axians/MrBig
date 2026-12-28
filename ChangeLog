@@ -3,9 +3,9 @@
     when IIS is not installed or its version cannot be read. Errors from the
     IIS modules script are wrapped in parentheses like other clientlog errors.
     The windows_features section is now tab separated (FeatureName<TAB>State)
-    instead of space padded, matching the dotnet sections. The CPU% and
-    CPU%/CORE columns in the process tables are widened so they line up with
-    their headers.
+    instead of space padded, matching the dotnet sections. The process tables
+    are now purely tab separated (no space padding), so every column lines up
+    with its header.
 
 2026-12-28 clientlog kbs missing install dates
     The kbs section now also asks PowerShell (Get-HotFix) for installed KBs,

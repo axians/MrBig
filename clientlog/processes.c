@@ -474,7 +474,7 @@ static void processes_AttachServicesToRows(processes_Table *table, const char *s
 }
 
 void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
-    clog_ArenaAppend(a, "\n%-31s\t%6s\t%6s\t%-31s\t%9s\t%9s\t%10s\t%12s\t%-31s\n",
+    clog_ArenaAppend(a, "\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
                      "PROCESS", "PID", "PPID", "USER", "CPU%", "CPU%/CORE", "CPUTIME", "MEMORY", "SERVICES");
 
     if (t.ErrorCode != ERROR_SUCCESS) {
@@ -516,7 +516,7 @@ void processes_AppendTable(processes_Table t, DWORD maxNumRows, clog_Arena *a) {
                      s / 3600, (unsigned)(s / 60 % 60), (unsigned)(s % 60));
         }
 
-        clog_ArenaAppend(a, "%-31s\t%6ld\t%6lu\t%-31s\t%7.1lf %%\t%7.1lf %%\t%10s\t%12s\t%-31s\n",
+        clog_ArenaAppend(a, "%s\t%ld\t%lu\t%s\t%.1lf %%\t%.1lf %%\t%s\t%s\t%s\n",
                          t.Rows[i].Process,
                          t.Rows[i].PID,
                          (unsigned long)t.Rows[i].PPID,
