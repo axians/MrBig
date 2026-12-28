@@ -1,3 +1,13 @@
+2026-12-28 clientlog column headers and tab separated tables
+    The dotnet_iis section now always prints its Product/Version header, also
+    when IIS is not installed or its version cannot be read. Errors from the
+    IIS modules script are wrapped in parentheses like other clientlog errors.
+    The windows_features section is now tab separated (FeatureName<TAB>State)
+    instead of space padded, matching the dotnet sections. The dotnet,
+    windows_features and process tables are tab separated, with each value
+    padded with spaces to the widest value in its column, so columns line up
+    with their headers whatever the tab width.
+
 2026-12-28 clientlog kbs missing install dates
     The kbs section now also asks PowerShell (Get-HotFix) for installed KBs,
     to fill in KBs that WMI/registry miss or report without an install date.
