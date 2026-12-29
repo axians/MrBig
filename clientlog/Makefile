@@ -94,7 +94,7 @@ ipconfig: $(ODIR)/ipconfig.o $(ODIR)/utils.o $(ODIR)/arena.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^
 
 kbs: $(ODIR)/kbs.o $(ODIR)/utils.o $(ODIR)/arena.o
-	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^ -lole32 -loleaut32
+	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -o $@ $^ -lole32 -loleaut32 -lwevtapi
 
 osversion: $(ODIR)/osversion.o
 	$(CC) $(CFLAGS) $(EXTRA_CFLAGS)  -o $@ $^

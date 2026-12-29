@@ -1,308 +1,549 @@
+#include "arena.h"
 #include "clientlog.h"
-#include <initguid.h>
-#include <oleauto.h>
-#include <wbemidl.h>
-#include <winerror.h>
-#include <winscard.h>
-#include <wuerror.h>
+#include <winevt.h>
+#include <ctype.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #include <wctype.h>
 
-#ifdef STANDALONE
-// This is to be able to compile kbs.exe as a standalone exe to test
-// Otherwise, LOG_DEBUG is an alias to mrlog, which is not available in a
-// standalone exe
-#undef LOG_DEBUG
+#define KBS_CBS_PACKAGES \
+    "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages"
+#define KBS_UNINSTALL \
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+#define KBS_UNINSTALL_32 \
+    L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+#define KBS_FALLBACK_DATE "1970-01-01"
 
-#define LOG_DEBUG(fmt, ...)                                                    \
-    do {                                                                       \
-        printf(fmt "\n", ##__VA_ARGS__);                                  \
-    } while (0)
+enum {
+    KBS_SOURCE_CBS,
+    KBS_SOURCE_MUM,
+    KBS_SOURCE_SETUP,
+    KBS_SOURCE_WUEVT,
+    KBS_SOURCE_WUREP,
+    KBS_SOURCE_REGISTRY,
+    KBS_SOURCE_POWERSHELL,
+    KBS_SOURCE_COUNT
+};
 
-#endif
+typedef unsigned long long KbsFileTime;
 
+typedef struct {
+    char kb[16];
+    int source;
+    KbsFileTime time;
+} KbsObservation;
 
-typedef struct TreeSet {
-    struct TreeSet *Left;
-    struct TreeSet *Right;
-    DWORD Value;
-    char dateInstalled[11]; // Format: YYYY-MM-DD
-} TreeSet;
+typedef struct {
+    char kb[16];
+    char package[512];
+} KbsPackageMap;
 
-static int kbs_isFallbackDate(const char *dateStr) {
-    return strcmp(dateStr, "1970-01-01") == 0;
+typedef struct {
+    char kb[16];
+    int installed;
+} KbsEntry;
+
+static KbsObservation *kbs_observations;
+static size_t kbs_observation_count;
+static size_t kbs_observation_capacity;
+
+static KbsEntry *kbs_entries;
+static size_t kbs_entry_count;
+static size_t kbs_entry_capacity;
+
+static KbsPackageMap *kbs_package_maps;
+static size_t kbs_package_map_count;
+static size_t kbs_package_map_capacity;
+
+static void *kbs_grow(void *pointer, size_t *capacity, size_t count,
+                      size_t itemSize) {
+    if (count < *capacity)
+        return pointer;
+    *capacity = *capacity ? *capacity * 2 : 256;
+    pointer = realloc(pointer, *capacity * itemSize);
+    if (!pointer) {
+        LOG_DEBUG("\tkbs.c: Out of memory.");
+        return NULL;
+    }
+    return pointer;
 }
 
-static int kbs_shouldReplaceDate(const char *existingDate,
-                                 const char *incomingDate) {
-    if (kbs_isFallbackDate(incomingDate))
-        return 0;
-    if (kbs_isFallbackDate(existingDate))
-        return 1;
+static KbsEntry *kbs_getEntry(const char *kb) {
+    for (size_t i = 0; i < kbs_entry_count; i++) {
+        if (!strcmp(kbs_entries[i].kb, kb))
+            return &kbs_entries[i];
+    }
+
+    kbs_entries = kbs_grow(kbs_entries, &kbs_entry_capacity, kbs_entry_count,
+                           sizeof(*kbs_entries));
+    if (!kbs_entries)
+        return NULL;
+    snprintf(kbs_entries[kbs_entry_count].kb,
+             sizeof(kbs_entries[kbs_entry_count].kb), "%s", kb);
+    kbs_entries[kbs_entry_count].installed = 0;
+    return &kbs_entries[kbs_entry_count++];
+}
+
+static void kbs_add(const char *kb, int source, KbsFileTime time,
+                    int installed) {
+    if (!kb || !kb[0])
+        return;
+    KbsEntry *entry = kbs_getEntry(kb);
+    if (!entry)
+        return;
+    if (installed)
+        entry->installed = 1;
+    if (!time)
+        return;
+
+    kbs_observations =
+        kbs_grow(kbs_observations, &kbs_observation_capacity,
+                 kbs_observation_count, sizeof(*kbs_observations));
+    if (!kbs_observations)
+        return;
+    snprintf(kbs_observations[kbs_observation_count].kb,
+             sizeof(kbs_observations[kbs_observation_count].kb), "%s", kb);
+    kbs_observations[kbs_observation_count].source = source;
+    kbs_observations[kbs_observation_count].time = time;
+    kbs_observation_count++;
+}
+
+static int kbs_findKB(const char *text, char *output, size_t outputSize) {
+    for (const char *p = text; (p = strstr(p, "KB")) != NULL; p += 2) {
+        size_t i = 2;
+        while (isdigit((unsigned char)p[i]))
+            i++;
+        if (i >= 8 && i <= 9) {
+            snprintf(output, outputSize, "%.*s", (int)i, p);
+            return 1;
+        }
+    }
     return 0;
 }
 
-DWORD kbs_ExtractKBNumber(wchar_t *title) {
-    DWORD res = 0;
-    BYTE *titleBytes = (BYTE *)title;
-    int i = 0;
-    while (titleBytes[i] != '\0') {
-        i += 2;
-        if (titleBytes[i - 2] != 'K')
-            continue;
-        i += 2;
-        if (titleBytes[i - 2] != 'B')
-            continue;
-
-        if (('0' <= titleBytes[i] && titleBytes[i] <= '9')) {
-            while ('0' <= titleBytes[i] && titleBytes[i] <= '9') {
-                res *= 10;
-                res += titleBytes[i] - '0';
-                i += 2;
+static DWORD kbs_extractRegistryKB(const wchar_t *text) {
+    DWORD result = 0;
+    for (const wchar_t *p = text; p && *p; p++) {
+        if (towupper(p[0]) == L'K' && towupper(p[1]) == L'B') {
+            p += 2;
+            if (*p < L'0' || *p > L'9')
+                continue;
+            while (*p >= L'0' && *p <= L'9') {
+                result = result * 10 + (DWORD)(*p - L'0');
+                p++;
             }
-            return res;
+            return result;
         }
     }
     return 0;
 }
 
-void kbs_UpsertKB(TreeSet **root, clog_Arena *scratch, DWORD kb,
-                  const char *dateInstalled) {
-    if (*root == NULL) {
-        TreeSet *node = clog_ArenaAlloc(scratch, TreeSet, 1);
-        *node = (TreeSet){0};
-        node->Value = kb;
-        memcpy(node->dateInstalled, dateInstalled, 11);
-        *root = node;
+static KbsFileTime kbs_fileTimeToUint64(FILETIME time) {
+    return ((KbsFileTime)time.dwHighDateTime << 32) | time.dwLowDateTime;
+}
+
+static KbsFileTime kbs_systemTimeToUint64(const SYSTEMTIME *time) {
+    FILETIME fileTime;
+    return SystemTimeToFileTime(time, &fileTime)
+               ? kbs_fileTimeToUint64(fileTime)
+               : 0;
+}
+
+static void kbs_dayOf(KbsFileTime time, char *output, size_t outputSize) {
+    FILETIME fileTime = {(DWORD)time, (DWORD)(time >> 32)};
+    SYSTEMTIME utcTime, localTime;
+    if (!FileTimeToSystemTime(&fileTime, &utcTime) ||
+        !SystemTimeToTzSpecificLocalTime(NULL, &utcTime, &localTime)) {
+        snprintf(output, outputSize, "%s", KBS_FALLBACK_DATE);
         return;
     }
-
-    TreeSet *rootNode = *root;
-    if (kb < rootNode->Value) {
-        kbs_UpsertKB(&rootNode->Left, scratch, kb, dateInstalled);
-        return;
-    }
-    if (kb > rootNode->Value) {
-        kbs_UpsertKB(&rootNode->Right, scratch, kb, dateInstalled);
-        return;
-    }
-
-    if (kbs_shouldReplaceDate(rootNode->dateInstalled, dateInstalled))
-        memcpy(rootNode->dateInstalled, dateInstalled, 11);
-}
-
-static size_t kbs_count(TreeSet *root) {
-    if (root == NULL)
-        return 0;
-    return 1 + kbs_count(root->Left) + kbs_count(root->Right);
-}
-
-static void kbs_collect(TreeSet *root, TreeSet **items, size_t *index) {
-    if (root == NULL)
-        return;
-    items[*index] = root;
-    (*index)++;
-    kbs_collect(root->Left, items, index);
-    kbs_collect(root->Right, items, index);
-}
-
-static int kbs_compareByDateThenKB(const void *lhs, const void *rhs) {
-    const TreeSet *left = *(const TreeSet *const *)lhs;
-    const TreeSet *right = *(const TreeSet *const *)rhs;
-
-    int dateCmp = strcmp(left->dateInstalled, right->dateInstalled);
-    if (dateCmp != 0)
-        return dateCmp;
-
-    return (left->Value < right->Value)
-               ? -1
-               : (left->Value > right->Value) ? 1 : 0;
-}
-
-static void kbs_appendKBsSorted(clog_Arena *a, TreeSet *root) {
-    size_t kbCount = kbs_count(root);
-    if (kbCount == 0)
-        return;
-
-    TreeSet **items = clog_ArenaAlloc(a, TreeSet *, kbCount);
-    size_t index = 0;
-    kbs_collect(root, items, &index);
-    qsort(items, kbCount, sizeof(TreeSet *), kbs_compareByDateThenKB);
-
-    for (size_t i = 0; i < kbCount; i++) {
-        LOG_DEBUG("\t\tkbs.c: Appending KB%lu %s.", items[i]->Value,
-                  items[i]->dateInstalled);
-        clog_ArenaAppend(a, "\nKB%lu %s", items[i]->Value,
-                         items[i]->dateInstalled);
+    char date[32];
+    snprintf(date, sizeof(date), "%04u-%02u-%02u",
+             (unsigned int)localTime.wYear,
+             (unsigned int)localTime.wMonth,
+             (unsigned int)localTime.wDay);
+    if (outputSize >= 11) {
+        memcpy(output, date, 10);
+        output[10] = '\0';
     }
 }
 
-int kbs_getDateElementOrder() {
-    wchar_t formatBuffer[10] = {0};
-    
-    // Retrieve the short date format ordering identifier
-    // 0 = Month-Day-Year (e.g., US)
-    // 1 = Day-Month-Year (e.g., Europe)
-    // 2 = Year-Month-Day (e.g., ISO / East Asia)
-    if (GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_IDATE, formatBuffer, 10) > 0) {
-        return _wtoi(formatBuffer);
-    }
-    return -1; // Unknown
-}
-
-void kbs_customParse(char *dest, BSTR localizedDateStr) {
-    int values[3], widths[3], year, month, day;
-    const wchar_t *p;
-    wchar_t *end;
-
-    snprintf(dest, 11, "1970-01-01");
-    if (!localizedDateStr || !*localizedDateStr) return;
-
-    p = localizedDateStr;
-    if (p[0] == L'0' && (p[1] == L'x' || p[1] == L'X')) p += 2;
-    if (wcslen(p) == 16 && wcsspn(p, L"0123456789abcdefABCDEF") == 16) {
-        ULARGE_INTEGER ticks;
-        FILETIME filetime;
-        SYSTEMTIME systemtime;
-        ticks.QuadPart = _wcstoui64(p, NULL, 16);
-        filetime.dwLowDateTime = ticks.LowPart;
-        filetime.dwHighDateTime = ticks.HighPart;
-        if (FileTimeToSystemTime(&filetime, &systemtime) &&
-            systemtime.wYear >= 1971 && systemtime.wYear <= 9999 &&
-            systemtime.wMonth >= 1 && systemtime.wMonth <= 12 &&
-            systemtime.wDay >= 1 && systemtime.wDay <= 31)
-            snprintf(dest, 11, "%04u-%02u-%02u", systemtime.wYear,
-                     systemtime.wMonth, systemtime.wDay);
+static void kbs_scanCBS(void) {
+    HKEY root;
+    LONG status = RegOpenKeyExA(HKEY_LOCAL_MACHINE, KBS_CBS_PACKAGES, 0,
+                                KEY_READ | KEY_WOW64_64KEY, &root);
+    if (status != ERROR_SUCCESS) {
+        if (status != ERROR_ACCESS_DENIED)
+            LOG_DEBUG("\tkbs.c: Could not open CBS package registry key.");
         return;
     }
 
-    p = localizedDateStr;
-    while (iswspace(*p)) p++;
-    for (int i = 0; i < 3; i++) {
-        if (*p < L'0' || *p > L'9') return;
-        const wchar_t *start = p;
-        unsigned long value = wcstoul(p, &end, 10);
-        widths[i] = (int)(end - start);
-        if (widths[i] > 4 || value > 9999) return;
-        values[i] = (int)value;
-        p = end;
-        if (i < 2) {
-            if (*p != L'/' && *p != L'-' && *p != L'.' && !iswspace(*p))
-                return;
-            do { p++; } while (*p == L'/' || *p == L'-' || *p == L'.' || iswspace(*p));
-        }
-    }
-    if (*p && !iswspace(*p)) return;
-
-    if (widths[0] == 4) {
-        year = values[0]; month = values[1]; day = values[2];
-    } else if (widths[2] == 4) {
-        year = values[2];
-        int order = kbs_getDateElementOrder();
-        if (values[0] > 12 && values[1] <= 12) order = 1;
-        else if (values[1] > 12 && values[0] <= 12) order = 0;
-        if (order == 0) {
-            month = values[0]; day = values[1];
-        } else if (order == 1) {
-            day = values[0]; month = values[1];
-        } else {
-            return;
-        }
-    } else {
-        return;
-    }
-
-    if (year < 1971 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31)
-        return;
-    static const int daysInMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    int maxDay = daysInMonth[month - 1];
-    if (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))
-        maxDay++;
-    if (day > maxDay) return;
-
-    snprintf(dest, 11, "%04d-%02d-%02d", year, month, day);
-}
-
-static void kbs_scanRegistryUninstall(clog_Arena *scratch, TreeSet **kbs, const wchar_t *path, REGSAM samDesired) {
-    HKEY hUninstall;
-    LONG result = RegOpenKeyExW(
-        HKEY_LOCAL_MACHINE,
-        path,
-        0, KEY_READ | samDesired, &hUninstall);
-
-    if (result != ERROR_SUCCESS) {
-        LOG_DEBUG("\tkbs.c: Could not open Uninstall registry key '%ls' (sam=0x%lx), error %ld.",
-                  path, (unsigned long)samDesired, (long)result);
-        return;
-    }
-
-    WCHAR subkeyName[256];
-    DWORD index = 0;
-
-    while (1) {
-        DWORD subkeyNameLen = 256;
-        result = RegEnumKeyExW(hUninstall, index++, subkeyName, &subkeyNameLen,
-                               NULL, NULL, NULL, NULL);
+    char packageName[512];
+    for (DWORD i = 0;; i++) {
+        DWORD length = sizeof(packageName);
+        LONG result =
+            RegEnumKeyExA(root, i, packageName, &length, NULL, NULL, NULL, NULL);
         if (result == ERROR_NO_MORE_ITEMS)
             break;
         if (result != ERROR_SUCCESS)
             continue;
 
-        HKEY hEntry;
-        if (RegOpenKeyExW(hUninstall, subkeyName, 0, KEY_READ | samDesired,
-                          &hEntry) != ERROR_SUCCESS)
+        char kb[16] = "";
+        int fromName = kbs_findKB(packageName, kb, sizeof(kb));
+        int rollup =
+            strstr(packageName, "RollupFix") || strstr(packageName, "DotNetRollup") ||
+            strstr(packageName, "ServicingStack_") || strstr(packageName, "Package_for_");
+        if (!fromName && !rollup)
             continue;
 
-        // Try subkey name first for KB number, then fall back to DisplayName
-        DWORD kb = kbs_ExtractKBNumber(subkeyName);
-        if (kb == 0) {
-            WCHAR displayName[512] = {0};
-            DWORD displayNameLen = sizeof(displayName) - sizeof(WCHAR); // reserve room for null
-            DWORD displayNameType = 0;
-            if (RegQueryValueExW(hEntry, L"DisplayName", NULL, &displayNameType,
-                                 (LPBYTE)displayName, &displayNameLen) == ERROR_SUCCESS &&
-                (displayNameType == REG_SZ || displayNameType == REG_EXPAND_SZ)) {
-                // Guarantee null termination in case the stored value lacks it
-                displayName[sizeof(displayName) / sizeof(WCHAR) - 1] = L'\0';
-                kb = kbs_ExtractKBNumber(displayName);
+        char mumPath[MAX_PATH + 600];
+        snprintf(mumPath, sizeof(mumPath),
+                 "C:\\Windows\\servicing\\Packages\\%s.mum", packageName);
+        KbsFileTime mumTime = 0;
+        WIN32_FILE_ATTRIBUTE_DATA attributes;
+        if (GetFileAttributesExA(mumPath, GetFileExInfoStandard, &attributes))
+            mumTime = kbs_fileTimeToUint64(attributes.ftCreationTime);
+
+        if (!fromName) {
+            HANDLE mum =
+                CreateFileA(mumPath, GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                            OPEN_EXISTING, 0, NULL);
+            if (mum == INVALID_HANDLE_VALUE)
+                continue;
+            char *mumText = malloc(1024 * 1024);
+            if (!mumText) {
+                CloseHandle(mum);
+                continue;
+            }
+            DWORD bytesRead = 0;
+            ReadFile(mum, mumText, 1024 * 1024 - 1, &bytesRead, NULL);
+            CloseHandle(mum);
+            mumText[bytesRead] = '\0';
+            if (!kbs_findKB(mumText, kb, sizeof(kb))) {
+                free(mumText);
+                continue;
+            }
+            free(mumText);
+
+            kbs_package_maps =
+                kbs_grow(kbs_package_maps, &kbs_package_map_capacity,
+                         kbs_package_map_count, sizeof(*kbs_package_maps));
+            if (kbs_package_maps) {
+                snprintf(kbs_package_maps[kbs_package_map_count].package,
+                         sizeof(kbs_package_maps[kbs_package_map_count].package),
+                         "%s", packageName);
+                snprintf(kbs_package_maps[kbs_package_map_count].kb,
+                         sizeof(kbs_package_maps[kbs_package_map_count].kb),
+                         "%s", kb);
+                kbs_package_map_count++;
             }
         }
 
-        if (kb > 0) {
-            char dateStr[11];
-            snprintf(dateStr, 11, "1970-01-01");
+        HKEY packageKey;
+        if (RegOpenKeyExA(root, packageName, 0,
+                          KEY_READ | KEY_WOW64_64KEY, &packageKey) !=
+            ERROR_SUCCESS)
+            continue;
+        DWORD state = 0, high = 0, low = 0, size = sizeof(DWORD);
+        RegQueryValueExA(packageKey, "CurrentState", NULL, NULL,
+                         (BYTE *)&state, &size);
+        size = sizeof(DWORD);
+        LONG highStatus =
+            RegQueryValueExA(packageKey, "InstallTimeHigh", NULL, NULL,
+                             (BYTE *)&high, &size);
+        size = sizeof(DWORD);
+        LONG lowStatus =
+            RegQueryValueExA(packageKey, "InstallTimeLow", NULL, NULL,
+                             (BYTE *)&low, &size);
+        RegCloseKey(packageKey);
 
-            WCHAR installDate[16] = {0};
-            DWORD installDateLen = sizeof(installDate) - sizeof(WCHAR); // reserve room for null
-            DWORD installDateType = 0;
-            if (RegQueryValueExW(hEntry, L"InstallDate", NULL, &installDateType,
-                                 (LPBYTE)installDate, &installDateLen) == ERROR_SUCCESS &&
-                (installDateType == REG_SZ || installDateType == REG_EXPAND_SZ)) {
-                // Guarantee null termination in case the stored value lacks it
-                installDate[sizeof(installDate) / sizeof(WCHAR) - 1] = L'\0';
-                // InstallDate is stored as YYYYMMDD
-                int year = 0, month = 0, day = 0;
-                if (swscanf(installDate, L"%4d%2d%2d", &year, &month, &day) == 3 &&
-                    month >= 1 && month <= 12 && day >= 1 && day <= 31 &&
-                    year >= 1971 && year <= 9999) {
-                    snprintf(dateStr, 11, "%04d-%02d-%02d", year, month, day);
-                }
-            }
-
-            LOG_DEBUG("\t\tkbs.c: Registry found KB%lu installed %s.", kb, dateStr);
-            kbs_UpsertKB(kbs, scratch, kb, dateStr);
-        }
-
-        RegCloseKey(hEntry);
+        int installed = state == 112;
+        KbsFileTime cbsTime =
+            installed && highStatus == ERROR_SUCCESS && lowStatus == ERROR_SUCCESS
+                ? ((KbsFileTime)high << 32) | low
+                : 0;
+        kbs_add(kb, KBS_SOURCE_CBS, cbsTime, installed);
+        if (installed && mumTime)
+            kbs_add(kb, KBS_SOURCE_MUM, mumTime, 0);
     }
-
-    RegCloseKey(hUninstall);
+    RegCloseKey(root);
 }
 
-#define KBS_WMI_NEXT_TIMEOUT_MS 10000
-#define KBS_POWERSHELL_TIMEOUT_MS 10000
+static char *kbs_wideToUtf8(const WCHAR *wide) {
+    int length =
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+    char *text = malloc(length);
+    if (!text)
+        return NULL;
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, length, NULL, NULL);
+    return text;
+}
 
-// Parses "KB<number> YYYY-MM-DD" at line, returns 1 on success.
-static int kbs_parsePowershellLine(const char *line, DWORD *kb, char *dateStr) {
+static KbsFileTime kbs_parseIso(const char *text) {
+    SYSTEMTIME time = {0};
+    unsigned year, month, day, hour, minute, second;
+    if (sscanf(text, "%4u-%2u-%2uT%2u:%2u:%2u", &year, &month, &day,
+               &hour, &minute, &second) != 6)
+        return 0;
+    time.wYear = year;
+    time.wMonth = month;
+    time.wDay = day;
+    time.wHour = hour;
+    time.wMinute = minute;
+    time.wSecond = second;
+    return kbs_systemTimeToUint64(&time);
+}
+
+static void kbs_scanEvents(const WCHAR *channel, const WCHAR *query,
+                           int source) {
+    EVT_HANDLE eventQuery =
+        EvtQuery(NULL, channel, query,
+                 EvtQueryChannelPath | EvtQueryForwardDirection);
+    if (!eventQuery) {
+        if (GetLastError() != ERROR_ACCESS_DENIED)
+            LOG_DEBUG("\tkbs.c: Could not query event channel '%ls'.", channel);
+        return;
+    }
+
+    EVT_HANDLE events[64];
+    DWORD returned;
+    WCHAR *buffer = NULL;
+    DWORD bufferCapacity = 0;
+    while (EvtNext(eventQuery, 64, events, INFINITE, 0, &returned)) {
+        for (DWORD i = 0; i < returned; i++) {
+            DWORD used = 0, propertyCount = 0;
+            if (!EvtRender(NULL, events[i], EvtRenderEventXml,
+                           bufferCapacity, buffer, &used, &propertyCount) &&
+                GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+                bufferCapacity = used;
+                buffer = realloc(buffer, bufferCapacity);
+                if (buffer)
+                    EvtRender(NULL, events[i], EvtRenderEventXml,
+                              bufferCapacity, buffer, &used, &propertyCount);
+            }
+            EvtClose(events[i]);
+            if (!buffer)
+                continue;
+
+            char *xml = kbs_wideToUtf8(buffer);
+            if (!xml)
+                continue;
+            char *timeStart = strstr(xml, "SystemTime=");
+            KbsFileTime time =
+                timeStart ? kbs_parseIso(timeStart + 12) : 0;
+            char *data = strstr(xml, "<EventData");
+            if (!data)
+                data = strstr(xml, "<UserData");
+
+            if (data && time) {
+                char kb[16];
+                if (source == KBS_SOURCE_SETUP) {
+                    char *stateStart =
+                        strstr(data, "<IntendedPackageStateTextized>");
+                    if (stateStart && !strncmp(stateStart + 30, "Installed", 9)) {
+                        char *identifier = strstr(data, "<PackageIdentifier>");
+                        char package[512] = "";
+                        if (identifier) {
+                            identifier += 19;
+                            size_t length = strcspn(identifier, "<");
+                            snprintf(package, sizeof(package), "%.*s",
+                                     (int)(length < 511 ? length : 511),
+                                     identifier);
+                        }
+                        if (kbs_findKB(package, kb, sizeof(kb))) {
+                            kbs_add(kb, source, time, 1);
+                        } else {
+                            for (size_t j = 0; j < kbs_package_map_count;
+                                 j++) {
+                                if (!strcmp(kbs_package_maps[j].package,
+                                            package)) {
+                                    kbs_add(kbs_package_maps[j].kb, source,
+                                            time, 1);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else if (kbs_findKB(data, kb, sizeof(kb))) {
+                    kbs_add(kb, source, time, 1);
+                }
+            }
+            free(xml);
+        }
+    }
+    free(buffer);
+    EvtClose(eventQuery);
+}
+
+static void kbs_scanReportingEvents(void) {
+    FILE *file =
+        fopen("C:\\Windows\\SoftwareDistribution\\ReportingEvents.log", "rb");
+    if (!file)
+        return;
+    fseek(file, 0, SEEK_END);
+    long length = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    unsigned char *raw = malloc(length + 2);
+    if (!raw) {
+        fclose(file);
+        return;
+    }
+    length = (long)fread(raw, 1, length, file);
+    fclose(file);
+    raw[length] = raw[length + 1] = 0;
+
+    char *text;
+    if (length >= 2 && raw[0] == 0xff && raw[1] == 0xfe) {
+        int words = (int)((length - 2) / 2);
+        int utfLength = WideCharToMultiByte(
+            CP_UTF8, 0, (WCHAR *)(raw + 2), words, NULL, 0, NULL, NULL);
+        text = calloc(utfLength + 1, 1);
+        if (!text) {
+            free(raw);
+            return;
+        }
+        WideCharToMultiByte(CP_UTF8, 0, (WCHAR *)(raw + 2), words,
+                            text, utfLength, NULL, NULL);
+        for (int i = 0; i < utfLength; i++)
+            if (!text[i])
+                text[i] = ' ';
+    } else {
+        text = (char *)raw;
+        raw = NULL;
+    }
+
+    for (char *line = strtok(text, "\r\n"); line;
+         line = strtok(NULL, "\r\n")) {
+        if (!strstr(line, "Installation Successful"))
+            continue;
+        char kb[16];
+        if (!kbs_findKB(line, kb, sizeof(kb)))
+            continue;
+        char *tab = strchr(line, '\t');
+        if (!tab)
+            continue;
+        unsigned year, month, day, hour, minute, second, milliseconds, offset;
+        char sign;
+        if (sscanf(tab + 1, "%4u-%2u-%2u %2u:%2u:%2u:%3u%c%4u",
+                   &year, &month, &day, &hour, &minute, &second,
+                   &milliseconds, &sign, &offset) != 9)
+            continue;
+        SYSTEMTIME time = {year, month, 0, day, hour, minute, second, 0};
+        KbsFileTime fileTime = kbs_systemTimeToUint64(&time);
+        KbsFileTime delta =
+            ((KbsFileTime)(offset / 100) * 3600 +
+             (KbsFileTime)(offset % 100) * 60) *
+            10000000ULL;
+        fileTime = sign == '-' ? fileTime + delta : fileTime - delta;
+        kbs_add(kb, KBS_SOURCE_WUREP, fileTime, 1);
+    }
+    free(text);
+    free(raw);
+}
+
+static void kbs_scanRegistryUninstall(clog_Arena *scratch,
+                                      const wchar_t *path,
+                                      REGSAM samDesired) {
+    HKEY root;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0,
+                      KEY_READ | samDesired, &root) != ERROR_SUCCESS)
+        return;
+
+    WCHAR subkeyName[256];
+    for (DWORD index = 0;; index++) {
+        DWORD subkeyLength = 256;
+        if (RegEnumKeyExW(root, index, subkeyName, &subkeyLength,
+                          NULL, NULL, NULL, NULL) == ERROR_NO_MORE_ITEMS)
+            break;
+
+        HKEY entry;
+        if (RegOpenKeyExW(root, subkeyName, 0,
+                          KEY_READ | samDesired, &entry) != ERROR_SUCCESS)
+            continue;
+
+        DWORD kb = kbs_extractRegistryKB(subkeyName);
+        if (!kb) {
+            WCHAR displayName[512] = {0};
+            DWORD displayLength = sizeof(displayName) - sizeof(WCHAR);
+            DWORD type = 0;
+            if (RegQueryValueExW(entry, L"DisplayName", NULL, &type,
+                                 (LPBYTE)displayName, &displayLength) ==
+                    ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                displayName[lengthof(displayName) - 1] = L'\0';
+                kb = kbs_extractRegistryKB(displayName);
+            }
+        }
+
+        if (kb) {
+            WCHAR installDate[16] = {0};
+            DWORD dateLength = sizeof(installDate) - sizeof(WCHAR);
+            DWORD type = 0;
+            char date[11] = KBS_FALLBACK_DATE;
+            if (RegQueryValueExW(entry, L"InstallDate", NULL, &type,
+                                 (LPBYTE)installDate, &dateLength) ==
+                    ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                installDate[lengthof(installDate) - 1] = L'\0';
+                int year = 0, month = 0, day = 0;
+                if (swscanf(installDate, L"%4d%2d%2d", &year, &month, &day) ==
+                        3 &&
+                    month >= 1 && month <= 12 && day >= 1 && day <= 31 &&
+                    year >= 1971 && year <= 9999)
+                    snprintf(date, sizeof(date), "%04d-%02d-%02d", year,
+                             month, day);
+            }
+
+            char kbText[16];
+            snprintf(kbText, sizeof(kbText), "KB%lu", (unsigned long)kb);
+            KbsEntry *existing = kbs_getEntry(kbText);
+            if (existing)
+                existing->installed = 1;
+
+            if (strcmp(date, KBS_FALLBACK_DATE)) {
+                SYSTEMTIME time = {0};
+                if (sscanf(date, "%hu-%hu-%hu", &time.wYear, &time.wMonth,
+                           &time.wDay) == 3) {
+                    kbs_add(kbText, KBS_SOURCE_REGISTRY,
+                            kbs_systemTimeToUint64(&time), 1);
+                }
+            } else {
+                kbs_add(kbText, KBS_SOURCE_REGISTRY, 0, 1);
+            }
+        }
+        RegCloseKey(entry);
+    }
+    RegCloseKey(root);
+}
+
+static int kbs_compareEntries(const void *leftPtr, const void *rightPtr) {
+    const KbsEntry *left = *(const KbsEntry *const *)leftPtr;
+    const KbsEntry *right = *(const KbsEntry *const *)rightPtr;
+    char leftDate[11], rightDate[11];
+    KbsFileTime leftTime = 0, rightTime = 0;
+
+    for (size_t i = 0; i < kbs_observation_count; i++) {
+        if (!strcmp(kbs_observations[i].kb, left->kb) &&
+            kbs_observations[i].time > leftTime)
+            leftTime = kbs_observations[i].time;
+    }
+    for (size_t i = 0; i < kbs_observation_count; i++) {
+        if (!strcmp(kbs_observations[i].kb, right->kb) &&
+            kbs_observations[i].time > rightTime)
+            rightTime = kbs_observations[i].time;
+    }
+    kbs_dayOf(leftTime, leftDate, sizeof(leftDate));
+    kbs_dayOf(rightTime, rightDate, sizeof(rightDate));
+    int dateComparison = strcmp(leftDate, rightDate);
+    if (dateComparison)
+        return dateComparison;
+    return strcmp(left->kb, right->kb);
+}
+
+static int kbs_parsePowershellLine(const char *line, DWORD *kb,
+                                   char *date) {
     if (line[0] != 'K' || line[1] != 'B')
         return 0;
     const char *p = line + 2;
@@ -316,194 +557,123 @@ static int kbs_parsePowershellLine(const char *line, DWORD *kb, char *dateStr) {
     if (*p != ' ' || value == 0)
         return 0;
     p++;
-    int year, month, day, n = 0;
-    if (sscanf(p, "%4d-%2d-%2d%n", &year, &month, &day, &n) != 3 || n != 10 ||
-        year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 ||
-        day > 31)
+    int year, month, day, scanned;
+    if (sscanf(p, "%4d-%2d-%2d%n", &year, &month, &day, &scanned) != 3 ||
+        scanned != 10 || year < 1970 || year > 9999 || month < 1 ||
+        month > 12 || day < 1 || day > 31)
         return 0;
     *kb = value;
-    memcpy(dateStr, p, 10);
-    dateStr[10] = '\0';
+    memcpy(date, p, 10);
+    date[10] = '\0';
     return 1;
 }
 
-// Complements WMI/registry data with Get-HotFix when PowerShell is available,
-// mainly to fill in KBs that are missing or have no known install date.
-static void kbs_scanPowershell(clog_Arena *scratch, TreeSet **kbs) {
+static void kbs_scanPowershell(clog_Arena *scratch) {
     static const char script[] =
         "Get-HotFix | ForEach-Object { if ($_.HotFixID) { $d='1970-01-01'; "
         "if ($_.InstalledOn) { $d=$_.InstalledOn.ToString('yyyy-MM-dd',"
         "[Globalization.CultureInfo]::InvariantCulture) }; "
         "$_.HotFixID+' '+$d } }";
-    char exe[MAX_PATH], command[1024];
-
-    if (!clog_utils_GetPowershellPath(exe, sizeof(exe)) ||
-        GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES) {
-        LOG_DEBUG("\tkbs.c: PowerShell not available, skipping Get-HotFix.");
+    char executable[MAX_PATH], command[1024];
+    if (!clog_utils_GetPowershellPath(executable, sizeof(executable)) ||
+        GetFileAttributesA(executable) == INVALID_FILE_ATTRIBUTES)
         return;
-    }
-    snprintf(command, sizeof(command),
-             "\"%s\" -NoProfile -NonInteractive -Command \"%s\"", exe, script);
 
+    snprintf(command, sizeof(command),
+             "\"%s\" -NoProfile -NonInteractive -Command \"%s\"", executable,
+             script);
     clog_ArenaState *state = (clog_ArenaState *)scratch->State;
     BYTE *outputStart = state->CurrentStart;
-    LOG_DEBUG("\tkbs.c: Running Get-HotFix through PowerShell.");
     DWORD status = clog_utils_RunCmdSynchronouslyWithTimeout(
-        command, *scratch, KBS_POWERSHELL_TIMEOUT_MS);
-
+        command, *scratch, 10000);
     if (status == ERROR_SUCCESS) {
-        // Output is parsed in place (it is NUL-terminated by the arena), then
-        // discarded from the report.
         char *line = (char *)outputStart;
         while (*line) {
             char *next = strchr(line, '\n');
             if (next)
                 *next = '\0';
-            char *cr = strchr(line, '\r');
-            if (cr)
-                *cr = '\0';
+            char *carriageReturn = strchr(line, '\r');
+            if (carriageReturn)
+                *carriageReturn = '\0';
             DWORD kb;
-            char dateStr[11];
-            if (kbs_parsePowershellLine(line, &kb, dateStr)) {
-                LOG_DEBUG("\t\tkbs.c: PowerShell found KB%lu installed %s.", kb,
-                          dateStr);
-                kbs_UpsertKB(kbs, scratch, kb, dateStr);
+            char date[11];
+            if (kbs_parsePowershellLine(line, &kb, date)) {
+                char kbText[16];
+                snprintf(kbText, sizeof(kbText), "KB%lu",
+                         (unsigned long)kb);
+                if (strcmp(date, KBS_FALLBACK_DATE)) {
+                    SYSTEMTIME time = {0};
+                    if (sscanf(date, "%hu-%hu-%hu", &time.wYear,
+                               &time.wMonth, &time.wDay) == 3)
+                        kbs_add(kbText, KBS_SOURCE_POWERSHELL,
+                                kbs_systemTimeToUint64(&time), 1);
+                } else {
+                    kbs_add(kbText, KBS_SOURCE_POWERSHELL, 0, 1);
+                }
             }
             if (!next)
                 break;
             line = next + 1;
         }
-    } else {
-        LOG_DEBUG("\tkbs.c: Get-HotFix failed, error %lu.", status);
     }
     state->CurrentStart = outputStart;
 }
 
 void clog_kbs(clog_Arena scratch) {
-    TreeSet *kbs = NULL;
+    kbs_observations = NULL;
+    kbs_observation_count = kbs_observation_capacity = 0;
+    kbs_entries = NULL;
+    kbs_entry_count = kbs_entry_capacity = 0;
+    kbs_package_maps = NULL;
+    kbs_package_map_count = kbs_package_map_capacity = 0;
 
-    IWbemLocator *locator = NULL;
-    IWbemServices *services = NULL;
-    IEnumWbemClassObject *enumerator = NULL;
-    clog_ArenaAppend(&scratch, "[kbs]");
+    clog_ArenaAppend(&scratch, "[kbs]\nKB Number\tInstalledOn\n");
 
-    LOG_DEBUG("\tkbs.c: Initializing COM library.");
-    HRESULT status = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (FAILED(status)) {
-        LOG_DEBUG(
-            "\tkbs.c: COM library could not be initalized, error code %lu.",
-            GetLastError());
-        clog_ArenaAppend(&scratch, "(Unable to initialize COM)");
+    kbs_scanCBS();
+    kbs_scanEvents(L"Setup", L"*[System[EventID=2]]", KBS_SOURCE_SETUP);
+    kbs_scanEvents(
+        L"System",
+        L"*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19)]]",
+        KBS_SOURCE_WUEVT);
+    kbs_scanReportingEvents();
+    kbs_scanRegistryUninstall(&scratch, KBS_UNINSTALL, KEY_WOW64_64KEY);
+    kbs_scanRegistryUninstall(&scratch, KBS_UNINSTALL_32, KEY_WOW64_64KEY);
+    kbs_scanPowershell(&scratch);
+
+    if (!kbs_entry_count) {
+        clog_ArenaAppend(&scratch, "(No KBs found)\n");
         return;
     }
 
-#define HANDLE_COM_ALLOCATION(obj)                                             \
-    if (FAILED(status)) {                                                      \
-        LOG_DEBUG("\tkbs.c: COM library " #obj " failed, error code %lu.",     \
-                  GetLastError());                                             \
-        goto Cleanup;                                                          \
-    }                                                                          \
-    clog_Defer(&scratch, obj, RETURN_LONG, obj->lpVtbl->Release)
-
-    LOG_DEBUG("\tkbs.c: Starting COM session.");
-    status = CoCreateInstance(&CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER,
-                              &IID_IWbemLocator, (LPVOID *)&locator);
-
-    HANDLE_COM_ALLOCATION(locator);
-
-    LOG_DEBUG("\tkbs.c: Connecting to WMI service.");
-    status = locator->lpVtbl->ConnectServer(locator, L"ROOT\\CIMV2", NULL, NULL,
-                                            0, 0, 0, 0, &services);
-    HANDLE_COM_ALLOCATION(services);
-
-    LOG_DEBUG("\tkbs.c: Creating CoSetProxyBlanket.");
-    status = CoSetProxyBlanket((IUnknown *)services, RPC_C_AUTHN_WINNT,
-                               RPC_C_AUTHZ_NONE, NULL, RPC_C_AUTHN_LEVEL_CALL,
-                               RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE);
-    HANDLE_COM_ALLOCATION(services);
-
-    LOG_DEBUG("\tkbs.c: Executing WMI query to get list of installed KBs.");
-    status = services->lpVtbl->ExecQuery(
-        services, L"WQL",
-        L"SELECT HotFixID, InstalledOn FROM Win32_QuickFixEngineering",
-        WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, NULL, &enumerator);
-    HANDLE_COM_ALLOCATION(enumerator);
-
-    while (1) {
-        IWbemClassObject *obj = NULL;
-        ULONG returned = 0;
-
-        // A bounded wait keeps a stuck WMI provider from blocking this thread forever;
-        // a timeout returns no object, which ends the loop and falls back to the registry scan.
-        status = enumerator->lpVtbl->Next(enumerator, KBS_WMI_NEXT_TIMEOUT_MS, 1, &obj,
-                                          &returned);
-
-        if (returned == 0 || FAILED(status)) {
-            // No more results or an error occurred, either way break out of the
-            // loop
-            break;
-        }
-
-        VARIANT value;
-        VariantInit(&value);
-        VARIANT dateInstalled;
-        VariantInit(&dateInstalled);
-
-        status = obj->lpVtbl->Get(obj, L"HotFixID", 0, &value, NULL, NULL);
-        HRESULT dateStatus = obj->lpVtbl->Get(obj, L"InstalledOn", 0,
-                                              &dateInstalled, NULL, NULL);
-        if (FAILED(status) || value.vt != VT_BSTR || !value.bstrVal) {
-            LOG_DEBUG("\t\tkbs.c: Could not get HotFixID.");
-            VariantClear(&value);
-            VariantClear(&dateInstalled);
-            obj->lpVtbl->Release(obj);
-            LOG_DEBUG("\t\tkbs.c: Releasing early WMI object.");
-            continue;
-        }
-        // success
-
-        DWORD kb = kbs_ExtractKBNumber(value.bstrVal);
-        LOG_DEBUG("\t\tkbs.c: Extracted KB number %lu from WMI query result.",
-                  kb);
-        if (kb > 0) {
-            char dateStr[11];
-            kbs_customParse(dateStr,
-                            SUCCEEDED(dateStatus) && dateInstalled.vt == VT_BSTR
-                                ? dateInstalled.bstrVal : NULL);
-            kbs_UpsertKB(&kbs, &scratch, kb, dateStr);
-        }
-
-
-        LOG_DEBUG("\t\tkbs.c: Releasing WMI object.");
-        VariantClear(&value);
-        VariantClear(&dateInstalled);
-        obj->lpVtbl->Release(obj);
+    KbsEntry **sorted = calloc(kbs_entry_count, sizeof(*sorted));
+    if (!sorted) {
+        clog_ArenaAppend(&scratch, "(No KBs found)\n");
+        return;
     }
-
-Cleanup:
-    LOG_DEBUG("\tkbs.c: Performing cleanup.");
-    clog_PopDeferAll(&scratch);
-    CoUninitialize();
-
-    LOG_DEBUG("\tkbs.c: Cleanup complete.");
-
-    LOG_DEBUG("\tkbs.c: Scanning registry Uninstall key for KBs (64-bit view).");
-    kbs_scanRegistryUninstall(&scratch, &kbs,
-        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
-        KEY_WOW64_64KEY);
-    LOG_DEBUG("\tkbs.c: Scanning registry Uninstall key for KBs (32-bit view).");
-    kbs_scanRegistryUninstall(&scratch, &kbs,
-        L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
-        KEY_WOW64_64KEY);
-    kbs_scanPowershell(&scratch, &kbs);
-
-    if (kbs) {
-        LOG_DEBUG("\tkbs.c: Printing KBs to output.");
-        kbs_appendKBsSorted(&scratch, kbs);
-    } else {
-        LOG_DEBUG("\tkbs.c: No installed KBs found.");
-        clog_ArenaAppend(&scratch, "(No KBs found)");
+    size_t sortedCount = 0;
+    for (size_t i = 0; i < kbs_entry_count; i++) {
+        if (kbs_entries[i].installed)
+            sorted[sortedCount++] = &kbs_entries[i];
     }
+    qsort(sorted, sortedCount, sizeof(*sorted), kbs_compareEntries);
+    for (size_t i = 0; i < sortedCount; i++) {
+        KbsFileTime latest = 0;
+        for (size_t j = 0; j < kbs_observation_count; j++) {
+            if (!strcmp(kbs_observations[j].kb, sorted[i]->kb) &&
+                kbs_observations[j].time > latest)
+                latest = kbs_observations[j].time;
+        }
+        char date[11];
+        kbs_dayOf(latest, date, sizeof(date));
+        if (!latest)
+            snprintf(date, sizeof(date), "%s", KBS_FALLBACK_DATE);
+        clog_ArenaAppend(&scratch, "\n%s %s", sorted[i]->kb, date);
+    }
+    free(sorted);
+    free(kbs_observations);
+    free(kbs_entries);
+    free(kbs_package_maps);
+
     clog_utils_TrimTrailingNewlines(&scratch, NULL);
     clog_ArenaAppend(&scratch, "\n");
 
@@ -513,8 +683,9 @@ Cleanup:
 void (*clog_mrlog)(char *fmt, ...) = NULL;
 
 int main(int argc, CHAR *argv[]) {
-    clog_ArenaState *st = clog_ArenaMake(0x20000);
-    clog_kbs(st->Memory);
-    printf("%s", st->Start);
+    clog_ArenaState *state = clog_ArenaMake(0x40000);
+    clog_kbs(state->Memory);
+    printf("%s", state->Start);
+    clog_ArenaFreeAll(state);
 }
 #endif
