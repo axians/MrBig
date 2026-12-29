@@ -667,7 +667,7 @@ void clog_kbs(clog_Arena scratch) {
         kbs_dayOf(latest, date, sizeof(date));
         if (!latest)
             snprintf(date, sizeof(date), "%s", KBS_FALLBACK_DATE);
-        clog_ArenaAppend(&scratch, "\n%s %s", sorted[i]->kb, date);
+        clog_ArenaAppend(&scratch, "%s\t%s\n", sorted[i]->kb, date);
     }
     free(sorted);
     free(kbs_observations);
